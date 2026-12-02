@@ -110,6 +110,53 @@
 
   const close = () => (app.ticketDialog = null);
 
+  // Height of the message / feedback box, adjustable with the splitter above it. A per-machine
+  // layout preference, so it lives in localStorage (like the sidebar width).
+  const INPUT_KEY = "ticketInputHeight";
+  const INPUT_DEFAULT = 96;
+  const INPUT_MIN = 64;
+  /** Space the transcript above keeps at least, so the box can't swallow it entirely. */
+  const ABOVE_MIN = 120;
+  let content = $state<HTMLElement>();
+  let inputHeight = $state(Number(localStorage.getItem(INPUT_KEY)) || INPUT_DEFAULT);
+  let resizing = $state(false);
+  let dragStart = { y: 0, height: 0 };
+
+  /** The tallest the box may get: everything else in the dialog keeps its size. */
+  function maxInputHeight() {
+    const box = content?.querySelector<HTMLElement>("[data-resizable-input]");
+    const above = content?.querySelector<HTMLElement>("[data-above-input]");
+    if (!box || !above) return Infinity;
+    return Math.max(INPUT_MIN, box.offsetHeight + above.offsetHeight - ABOVE_MIN);
+  }
+
+  function setInputHeight(h: number) {
+    inputHeight = Math.round(Math.max(INPUT_MIN, Math.min(maxInputHeight(), h)));
+    localStorage.setItem(INPUT_KEY, String(inputHeight));
+  }
+
+  function onSplitterDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragStart = { y: e.clientY, height: inputHeight };
+    resizing = true;
+  }
+
+  function onSplitterMove(e: PointerEvent) {
+    if (resizing) setInputHeight(dragStart.height + dragStart.y - e.clientY);
+  }
+
+  function onSplitterKey(e: KeyboardEvent) {
+    const step = e.shiftKey ? 64 : 16;
+    if (e.key === "ArrowUp") setInputHeight(inputHeight + step);
+    else if (e.key === "ArrowDown") setInputHeight(inputHeight - step);
+    else if (e.key === "Home") setInputHeight(INPUT_MIN);
+    else if (e.key === "End") setInputHeight(Infinity);
+    else return;
+    e.preventDefault();
+  }
+
   /** Anything typed that would be lost by closing without saving. */
   const unsaved = $derived(
     (dialog.mode === "create" ? !!(title.trim() || body.trim()) : editable && dirty) ||
@@ -275,6 +322,34 @@
   </label>
 {/snippet}
 
+{#snippet inputSplitter()}
+  <!-- Sits in the gap above the input box: drag it up to make the box taller. -->
+  <!-- A focusable separator with a value is an interactive widget per WAI-ARIA. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div
+    role="separator"
+    aria-orientation="horizontal"
+    aria-label="Resize input box"
+    aria-valuenow={inputHeight}
+    tabindex="0"
+    title="Drag to resize, double-click to reset"
+    class="group relative -my-3 flex h-2 shrink-0 cursor-row-resize items-center justify-center outline-none"
+    onpointerdown={onSplitterDown}
+    onpointermove={onSplitterMove}
+    onpointerup={() => (resizing = false)}
+    onpointercancel={() => (resizing = false)}
+    ondblclick={() => setInputHeight(INPUT_DEFAULT)}
+    onkeydown={onSplitterKey}
+  >
+    <div
+      class={[
+        "h-1 w-12 rounded-full transition-colors",
+        resizing ? "bg-accent" : "bg-line group-hover:bg-accent/60 group-focus-visible:bg-accent/80",
+      ]}
+    ></div>
+  </div>
+{/snippet}
+
 <Modal
   title={dialog.mode === "create" ? "New ticket" : (ticket?.title ?? "Ticket")}
   accent={projectColor(project?.colorIndex ?? 9)}
@@ -284,7 +359,10 @@
 >
   <!-- Capture phase, so the editor doesn't take Ctrl+Enter for itself. -->
   <div
+    bind:this={content}
     class="flex h-full flex-col gap-4"
+    class:select-none={resizing}
+    class:cursor-row-resize={resizing}
     style:--project={projectColor(project?.colorIndex ?? 9)}
     onkeydowncapture={editorShortcut}
     role="presentation"
@@ -341,7 +419,7 @@
       <ImageStrip text={body} />
     {:else if ticket}
       {#if transcript?.length}
-        <div class="min-h-0 flex-1">
+        <div class="min-h-0 flex-1" data-above-input>
           <Transcript
             events={transcript}
             cwd={app.projects.find((p) => p.id === ticket.projectId)?.path}
@@ -350,7 +428,7 @@
           />
         </div>
       {:else}
-        <section class="min-h-0 flex-1 overflow-y-auto">
+        <section class="min-h-0 flex-1 overflow-y-auto" data-above-input>
           <h3 class="mb-2 text-xs font-semibold tracking-wider text-muted uppercase">Prompt</h3>
           <div class="message-block rounded-lg border border-line bg-raised p-4">
             <Markdown source={ticket.body} />
@@ -367,8 +445,11 @@
       {/if}
 
       {#if canMessage}
+        {@render inputSplitter()}
         <textarea
-          class="h-24 w-full shrink-0 resize-none rounded-lg border border-line bg-raised p-3 outline-none focus:border-(--project)"
+          data-resizable-input
+          style:height="{inputHeight}px"
+          class="w-full shrink-0 resize-none rounded-lg border border-line bg-raised p-3 outline-none focus:border-(--project)"
           bind:value={message}
           spellcheck={false}
           placeholder={ticket.status === "needs_input"
@@ -382,8 +463,11 @@
           onpaste={pasteIntoMessage}></textarea>
         <ImageStrip text={message} />
       {:else if followUp}
+        {@render inputSplitter()}
         <textarea
-          class="h-24 w-full shrink-0 resize-none rounded-lg border border-line bg-raised p-3 outline-none focus:border-(--project)"
+          data-resizable-input
+          style:height="{inputHeight}px"
+          class="w-full shrink-0 resize-none rounded-lg border border-line bg-raised p-3 outline-none focus:border-(--project)"
           bind:value={feedback}
           spellcheck={false}
           placeholder="Feedback for the agent; it continues in the same session once the ticket is Ready… (Ctrl+S to save, Ctrl+Enter to send to Ready)"
