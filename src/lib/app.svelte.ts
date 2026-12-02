@@ -376,6 +376,11 @@ class AppState {
     return this.run(() => commands.saveAttachment(dataBase64, extension));
   }
 
+  /** Starts Ready tickets that wait for a usage limit to reset, without waiting. */
+  async resumeAgents() {
+    await this.run(() => commands.resumeAgents());
+  }
+
   async cancelTicket(id: number) {
     const updated = await this.run(() => commands.cancelTicket(id));
     if (updated) this.replaceTicket(updated);

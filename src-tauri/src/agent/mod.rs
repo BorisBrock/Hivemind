@@ -54,6 +54,8 @@ pub enum AgentEvent {
     Transcript(EventData),
     /// Plan usage reported by the agent.
     Limits(UsageLimits),
+    /// The agent refused work because the plan's usage limit is reached.
+    LimitReached,
     /// The agent ended its turn waiting for the user (without using `ask_user`).
     Blocked {
         needs_action: Option<String>,

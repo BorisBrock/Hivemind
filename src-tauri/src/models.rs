@@ -280,6 +280,9 @@ pub struct UsageLimits {
     pub seven_day: Option<UsageWindow>,
     /// When Claude last reported these numbers.
     pub reported_at: Option<DateTime<Utc>>,
+    /// Set when Claude reported the limit as reached: when it lifts again.
+    #[serde(default)]
+    pub rejected_until: Option<DateTime<Utc>>,
 }
 
 /// What the status bar shows.
@@ -291,6 +294,8 @@ pub struct Usage {
     pub week_input_tokens: i64,
     pub week_output_tokens: i64,
     pub week_cost_usd: f64,
+    /// An agent hit its usage limit: Ready tickets wait until then and start by themselves.
+    pub paused_until: Option<DateTime<Utc>>,
 }
 
 /// How to run an agent, taken from the settings at the start of each run.

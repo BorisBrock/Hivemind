@@ -49,6 +49,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::send_back_to_ready,
             commands::cancel_ticket,
             commands::get_usage,
+            commands::resume_agents,
             commands::check_agent,
             commands::list_models,
             commands::get_settings,
@@ -119,6 +120,7 @@ pub fn run() {
             tauri::async_runtime::block_on(agents.recover())?;
             let kick = agents.clone();
             tauri::async_runtime::spawn(async move { kick.kick().await });
+            tauri::async_runtime::spawn(agents.clone().watch());
             app.manage(pool);
             app.manage(agents);
             app.manage(attachments::Attachments(attachments));

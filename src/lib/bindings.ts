@@ -38,6 +38,8 @@ export const commands = {
 	sendBackToReady: (id: number, comment: string) => __TAURI_INVOKE<Ticket_Serialize>("send_back_to_ready", { id, comment }),
 	cancelTicket: (id: number) => __TAURI_INVOKE<Ticket_Serialize>("cancel_ticket", { id }),
 	getUsage: () => __TAURI_INVOKE<Usage_Serialize>("get_usage"),
+	/**  Starts Ready tickets now that wait for an agent's usage limit to reset. */
+	resumeAgents: () => __TAURI_INVOKE<null>("resume_agents"),
 	/**  Checks that the agent CLI can be found and runs; returns its version. */
 	checkAgent: (agent: string, path: string) => __TAURI_INVOKE<string>("check_agent", { agent, path }),
 	/**
@@ -442,6 +444,8 @@ export type UsageLimits_Deserialize = {
 	sevenDay?: UsageWindow_Deserialize | null,
 	/**  When Claude last reported these numbers. */
 	reportedAt?: string | null,
+	/**  Set when Claude reported the limit as reached: when it lifts again. */
+	rejectedUntil?: string | null,
 };
 
 export type UsageLimits_Serialize = {
@@ -450,6 +454,8 @@ export type UsageLimits_Serialize = {
 	sevenDay: UsageWindow_Serialize | null,
 	/**  When Claude last reported these numbers. */
 	reportedAt: string | null,
+	/**  Set when Claude reported the limit as reached: when it lifts again. */
+	rejectedUntil: string | null,
 };
 
 /**  Plan usage window reported by Claude Code (`rate_limit_event`). */
@@ -476,6 +482,8 @@ export type Usage_Deserialize = {
 	weekInputTokens: number,
 	weekOutputTokens: number,
 	weekCostUsd: number | null,
+	/**  An agent hit its usage limit: Ready tickets wait until then and start by themselves. */
+	pausedUntil?: string | null,
 };
 
 /**  What the status bar shows. */
@@ -485,6 +493,8 @@ export type Usage_Serialize = {
 	weekInputTokens: number,
 	weekOutputTokens: number,
 	weekCostUsd: number | null,
+	/**  An agent hit its usage limit: Ready tickets wait until then and start by themselves. */
+	pausedUntil: string | null,
 };
 
 /* Tauri Specta runtime */

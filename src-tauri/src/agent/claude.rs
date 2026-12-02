@@ -228,6 +228,10 @@ impl StreamParser {
                 out.push(AgentEvent::Blocked { needs_action });
             }
             ("assistant", _) => {
+                // Claude Code's own message when the plan's usage limit is reached.
+                if v["error"] == "rate_limit" {
+                    out.push(AgentEvent::LimitReached);
+                }
                 for block in blocks(v) {
                     match block["type"].as_str() {
                         Some("text") => {
@@ -261,19 +265,33 @@ impl StreamParser {
                 }
             }
             ("rate_limit_event", _) => {
-                let windows = &v["rate_limit_info"]["unifiedWindows"];
+                let info = &v["rate_limit_info"];
+                let windows = &info["unifiedWindows"];
+                let time = |t: &Value| t.as_i64().and_then(|t| chrono::DateTime::from_timestamp(t, 0));
                 let window = |w: &Value| {
                     Some(UsageWindow {
                         utilization: w["utilization"].as_f64()?,
-                        resets_at: w["resetsAt"]
-                            .as_i64()
-                            .and_then(|t| chrono::DateTime::from_timestamp(t, 0)),
+                        resets_at: time(&w["resetsAt"]),
                     })
                 };
+                // When the limit is reached: the reset of the overall verdict, else the latest
+                // reset of the windows that refuse work.
+                let rejected_until = (info["status"] == "rejected")
+                    .then(|| {
+                        time(&info["resetsAt"]).or_else(|| {
+                            ["five_hour", "seven_day"]
+                                .iter()
+                                .filter(|k| windows[**k]["status"] == "rejected")
+                                .filter_map(|k| time(&windows[*k]["resetsAt"]))
+                                .max()
+                        })
+                    })
+                    .flatten();
                 out.push(AgentEvent::Limits(UsageLimits {
                     five_hour: window(&windows["five_hour"]),
                     seven_day: window(&windows["seven_day"]),
                     reported_at: Some(chrono::Utc::now()),
+                    rejected_until,
                 }));
             }
             ("result", _) => {
@@ -408,6 +426,7 @@ mod tests {
                     }),
                     seven_day: None,
                     reported_at: None, // compared without the timestamp below
+                    rejected_until: None,
                 }),
                 AgentEvent::Blocked { needs_action: Some("choose A or B".into()) },
                 AgentEvent::Transcript(EventData::TurnResult {
@@ -420,6 +439,36 @@ mod tests {
                 }),
             ]
         );
+    }
+
+    #[test]
+    fn a_reached_usage_limit_is_reported_with_its_reset() {
+        let events = parse_all(&[
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1793307000,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":1.0,"resetsAt":1793307000,"status":"rejected"}}}}"#,
+            r#"{"type":"assistant","error":"rate_limit","message":{"content":[{"type":"text","text":"You've hit your limit · resets 3pm"}]}}"#,
+        ]);
+        let reset = chrono::DateTime::from_timestamp(1793307000, 0);
+        assert_eq!(
+            events,
+            vec![
+                AgentEvent::Limits(UsageLimits {
+                    five_hour: Some(UsageWindow { utilization: 1.0, resets_at: reset }),
+                    seven_day: None,
+                    reported_at: None,
+                    rejected_until: reset,
+                }),
+                AgentEvent::LimitReached,
+                AgentEvent::Transcript(EventData::AssistantText {
+                    text: "You've hit your limit · resets 3pm".into()
+                }),
+            ]
+        );
+        // Only the seven-day window refuses work: its reset counts.
+        let events = parse_all(&[
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":0.2,"resetsAt":1000,"status":"allowed"},"seven_day":{"utilization":1.0,"resetsAt":2000,"status":"rejected"}}}}"#,
+        ]);
+        let AgentEvent::Limits(limits) = &events[0] else { panic!("expected limits") };
+        assert_eq!(limits.rejected_until, chrono::DateTime::from_timestamp(2000, 0));
     }
 
     #[test]

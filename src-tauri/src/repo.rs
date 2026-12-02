@@ -1,6 +1,8 @@
 //! Persistence for projects, tickets and settings.
 
-use chrono::Utc;
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 
 use crate::error::{AppError, AppResult, invalid};
@@ -438,7 +440,18 @@ pub async fn projects_with_startable(db: &SqlitePool) -> AppResult<Vec<i64>> {
 
 /// Claims the top Ready ticket of a project that may start: moves it to In Progress and
 /// consumes its pending prompt. Returns `None` if there is nothing to start.
+#[cfg(test)]
 pub async fn claim_next_ready(db: &SqlitePool, project_id: i64) -> AppResult<Option<RunPlan>> {
+    claim_next_ready_if(db, project_id, |_| true).await
+}
+
+/// Like `claim_next_ready`, but leaves the project's top startable ticket where it is (and
+/// returns `None`) if `may_start` says no, e.g. because its agent is paused.
+pub async fn claim_next_ready_if(
+    db: &SqlitePool,
+    project_id: i64,
+    may_start: impl Fn(&Ticket) -> bool,
+) -> AppResult<Option<RunPlan>> {
     let mut tx = db.begin().await?;
     let next: Option<Ticket> = sqlx::query_as(&format!(
         "SELECT * FROM tickets t WHERE t.project_id = ? AND {STARTABLE} ORDER BY t.position LIMIT 1"
@@ -446,7 +459,7 @@ pub async fn claim_next_ready(db: &SqlitePool, project_id: i64) -> AppResult<Opt
     .bind(project_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(mut ticket) = next else { return Ok(None) };
+    let Some(mut ticket) = next.filter(|t| may_start(t)) else { return Ok(None) };
     let cwd: String = sqlx::query_scalar("SELECT path FROM projects WHERE id = ?")
         .bind(project_id)
         .fetch_one(&mut *tx)
@@ -510,6 +523,22 @@ pub async fn send_back_to_ready(db: &SqlitePool, id: i64, comment: &str) -> AppR
     )
     .bind(comment)
     .bind(end_of_column(db, TicketStatus::Ready).await?)
+    .bind(Utc::now())
+    .bind(id)
+    .execute(db)
+    .await?;
+    get_ticket(db, id).await
+}
+
+/// In Progress → top of Ready after the agent hit its usage limit; `prompt` continues the
+/// session once the limit lifts.
+pub async fn requeue(db: &SqlitePool, id: i64, prompt: &str) -> AppResult<Ticket> {
+    sqlx::query(
+        "UPDATE tickets SET status = 'ready', pending_prompt = ?1, updated_at = ?2,
+           position = (SELECT COALESCE(MIN(position) - 1, 0) FROM tickets WHERE status = 'ready')
+         WHERE id = ?3",
+    )
+    .bind(prompt)
     .bind(Utc::now())
     .bind(id)
     .execute(db)
@@ -631,7 +660,27 @@ pub async fn get_usage(db: &SqlitePool) -> AppResult<Usage> {
     .bind(since)
     .fetch_one(db)
     .await?;
-    Ok(Usage { limits, week_input_tokens, week_output_tokens, week_cost_usd })
+    Ok(Usage { limits, week_input_tokens, week_output_tokens, week_cost_usd, paused_until: None })
+}
+
+const PAUSES_KEY: &str = "agent_pauses";
+
+/// Agents that hit their usage limit, and until when.
+pub async fn get_pauses(db: &SqlitePool) -> AppResult<HashMap<String, DateTime<Utc>>> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(PAUSES_KEY)
+        .fetch_optional(db)
+        .await?;
+    Ok(raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default())
+}
+
+pub async fn save_pauses(db: &SqlitePool, pauses: &HashMap<String, DateTime<Utc>>) -> AppResult<()> {
+    sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+        .bind(PAUSES_KEY)
+        .bind(serde_json::to_string(pauses)?)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 // ---- settings ---------------------------------------------------------------

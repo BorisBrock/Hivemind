@@ -176,8 +176,15 @@ pub async fn restore_ticket(db: Db<'_>, id: i64) -> AppResult<Ticket> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_usage(db: Db<'_>) -> AppResult<Usage> {
-    repo::get_usage(&db).await
+pub async fn get_usage(agents: Agents<'_>) -> AppResult<Usage> {
+    agents.usage().await
+}
+
+/// Starts Ready tickets now that wait for an agent's usage limit to reset.
+#[tauri::command]
+#[specta::specta]
+pub async fn resume_agents(agents: Agents<'_>) -> AppResult<()> {
+    agents.resume_now().await
 }
 
 /// Checks that the agent CLI can be found and runs; returns its version.

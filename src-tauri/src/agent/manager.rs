@@ -1,6 +1,10 @@
 //! Owns every agent-driven ticket transition: starting Ready tickets (one sequential ticket
 //! per project, parallel ones right away), following a run to its end, user replies and
 //! messages to working agents, sending back, cancelling and crash recovery.
+//!
+//! An agent that hits its plan's usage limit puts its ticket back on top of Ready and pauses
+//! that agent: Ready tickets that would run on it wait until the limit resets, then start by
+//! themselves (`watch`).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -9,8 +13,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::{AgentBackend, AgentEvent, RunRequest};
 use crate::error::{AppError, AppResult, invalid};
@@ -33,7 +38,18 @@ pub struct AgentManager {
     runs: Mutex<HashMap<i64, Active>>,
     /// Serialises scheduling so a project never gets two sequential runs.
     schedule: tokio::sync::Mutex<()>,
+    /// Agents that hit their usage limit, and until when they start no new runs.
+    pauses: Mutex<HashMap<String, DateTime<Utc>>>,
+    /// Wakes `watch` when the pauses change.
+    pauses_changed: Notify,
 }
+
+/// Prompt that continues a ticket's session once the usage limit has lifted.
+const CONTINUE_AFTER_LIMIT: &str = "The usage limit has reset. Continue where you left off.";
+/// How long to wait when the agent did not say when its limit resets.
+const UNKNOWN_RESET_WAIT: chrono::Duration = chrono::Duration::minutes(30);
+/// Slack after the reported reset, so the first run after it is not refused again.
+const RESET_MARGIN: chrono::Duration = chrono::Duration::minutes(1);
 
 /// A running agent.
 struct Active {
@@ -46,7 +62,15 @@ struct Active {
 
 impl AgentManager {
     pub fn new(db: SqlitePool, backend: Arc<dyn AgentBackend>, notifier: Arc<dyn Notifier>) -> Arc<Self> {
-        Arc::new(Self { db, backend, notifier, runs: Mutex::default(), schedule: Default::default() })
+        Arc::new(Self {
+            db,
+            backend,
+            notifier,
+            runs: Mutex::default(),
+            schedule: Default::default(),
+            pauses: Mutex::default(),
+            pauses_changed: Notify::new(),
+        })
     }
 
     /// Starts every Ready ticket that may run: all parallel ones, and the top sequential one
@@ -56,8 +80,12 @@ impl AgentManager {
     pub fn kick(self: &Arc<Self>) -> Pin<Box<dyn Future<Output = AppResult<()>> + Send + '_>> {
         Box::pin(async move {
             let _guard = self.schedule.lock().await;
+            let default_agent = repo::get_settings(&self.db).await?.agent;
+            let paused = self.paused_agents();
+            // A paused agent's ticket holds up its project's queue, so the order is kept.
+            let may_start = |t: &Ticket| !paused.iter().any(|a| a == run_agent(t, &default_agent));
             for project_id in repo::projects_with_startable(&self.db).await? {
-                while let Some(plan) = repo::claim_next_ready(&self.db, project_id).await? {
+                while let Some(plan) = repo::claim_next_ready_if(&self.db, project_id, may_start).await? {
                     self.notifier.ticket_changed(&plan.ticket);
                     self.start(plan.ticket, plan.cwd.into(), plan.prompt, plan.resume).await?;
                 }
@@ -135,7 +163,12 @@ impl AgentManager {
     }
 
     /// At start-up: tickets left In Progress lost their agent; let the user continue them.
+    /// Pauses from usage limits that have not lifted yet carry over.
     pub async fn recover(&self) -> AppResult<()> {
+        let now = Utc::now();
+        let pauses =
+            repo::get_pauses(&self.db).await?.into_iter().filter(|(_, until)| *until > now).collect();
+        *self.pauses.lock().unwrap() = pauses;
         for id in repo::mark_interrupted(&self.db).await? {
             let message = "Interrupted: Hivemind was closed while the agent was working. \
                            Reply to let it continue, or cancel the ticket."
@@ -143,6 +176,101 @@ impl AgentManager {
             self.record(id, EventData::System { message }).await?;
         }
         Ok(())
+    }
+
+    /// Plan usage for the status bar, with the time paused agents resume.
+    pub async fn usage(&self) -> AppResult<Usage> {
+        let mut usage = repo::get_usage(&self.db).await?;
+        usage.paused_until = self.paused_until();
+        Ok(usage)
+    }
+
+    /// Lifts every usage-limit pause now (the user knows better) and starts Ready tickets.
+    pub async fn resume_now(self: &Arc<Self>) -> AppResult<()> {
+        self.pauses.lock().unwrap().clear();
+        self.pauses_changed().await?;
+        self.kick().await
+    }
+
+    /// Runs for the app's lifetime: when a usage-limit pause runs out, lifts it and starts
+    /// the Ready tickets that waited for it.
+    pub async fn watch(self: Arc<Self>) {
+        loop {
+            let changed = self.pauses_changed.notified();
+            let next = self.pauses.lock().unwrap().values().copied().min();
+            match next {
+                None => changed.await,
+                Some(until) => {
+                    let wait = (until - Utc::now()).to_std().unwrap_or_default();
+                    tokio::select! {
+                        _ = changed => continue,
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                }
+            }
+            let now = Utc::now();
+            let lifted = {
+                let mut pauses = self.pauses.lock().unwrap();
+                let before = pauses.len();
+                pauses.retain(|_, until| *until > now);
+                pauses.len() != before
+            };
+            if lifted {
+                let _ = self.pauses_changed().await;
+                let _ = self.kick().await;
+            }
+        }
+    }
+
+    fn paused_agents(&self) -> Vec<String> {
+        let now = Utc::now();
+        self.pauses
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, until)| **until > now)
+            .map(|(a, _)| a.clone())
+            .collect()
+    }
+
+    fn paused_until(&self) -> Option<DateTime<Utc>> {
+        let now = Utc::now();
+        self.pauses.lock().unwrap().values().copied().filter(|until| *until > now).max()
+    }
+
+    /// Stops new runs of `agent` until `until`.
+    async fn pause(&self, agent: &str, until: DateTime<Utc>) -> AppResult<()> {
+        {
+            let mut pauses = self.pauses.lock().unwrap();
+            let entry = pauses.entry(agent.to_string()).or_insert(until);
+            *entry = (*entry).max(until);
+        }
+        self.pauses_changed().await
+    }
+
+    /// Saves the pauses and tells `watch` and the UI about them.
+    async fn pauses_changed(&self) -> AppResult<()> {
+        self.pauses_changed.notify_one();
+        let pauses = self.pauses.lock().unwrap().clone();
+        repo::save_pauses(&self.db, &pauses).await?;
+        self.notifier.usage_changed(&self.usage().await?);
+        Ok(())
+    }
+
+    /// When an agent that hit its limit may run again: the reset it reported, else the latest
+    /// reset of a full window, else a guess.
+    async fn limit_resets(&self, reported: Option<DateTime<Utc>>) -> AppResult<DateTime<Utc>> {
+        let now = Utc::now();
+        let limits = repo::get_usage(&self.db).await?.limits;
+        let full_window = [limits.five_hour, limits.seven_day]
+            .into_iter()
+            .flatten()
+            .filter(|w| w.utilization >= 1.0)
+            .filter_map(|w| w.resets_at)
+            .filter(|t| *t > now)
+            .max();
+        let reset = reported.filter(|t| *t > now).or(full_window).unwrap_or(now + UNKNOWN_RESET_WAIT);
+        Ok(reset + RESET_MARGIN)
     }
 
     /// On app exit: stop all agents without touching ticket states (`recover` handles them).
@@ -235,6 +363,8 @@ impl AgentManager {
         let mut asked = false;
         let mut blocked: Option<Option<String>> = None;
         let mut failed = false;
+        let mut limited = false;
+        let mut rejected_until = None;
         let mut exit_error = None;
         let mut undelivered = Vec::new();
         while let Some(event) = events.recv().await {
@@ -245,14 +375,16 @@ impl AgentManager {
                     failed |= matches!(data, EventData::TurnResult { is_error: true, .. });
                     if let EventData::TurnResult { input_tokens, output_tokens, cost_usd, .. } = data {
                         repo::log_turn(&self.db, ticket_id, input_tokens, output_tokens, cost_usd).await?;
-                        self.notifier.usage_changed(&repo::get_usage(&self.db).await?);
+                        self.notifier.usage_changed(&self.usage().await?);
                     }
                     self.record(ticket_id, data).await?;
                 }
                 AgentEvent::Limits(limits) => {
+                    rejected_until = limits.rejected_until.or(rejected_until);
                     repo::save_limits(&self.db, &limits).await?;
-                    self.notifier.usage_changed(&repo::get_usage(&self.db).await?);
+                    self.notifier.usage_changed(&self.usage().await?);
                 }
+                AgentEvent::LimitReached => limited = true,
                 AgentEvent::Blocked { needs_action } => blocked = Some(needs_action),
                 AgentEvent::Undelivered(text) => undelivered.push(text),
                 AgentEvent::Exited { error } => exit_error = error,
@@ -262,6 +394,9 @@ impl AgentManager {
             return Ok(()); // cancelled or shut down
         };
         undelivered.extend(active.queued);
+        if limited {
+            return self.requeue_after_limit(ticket_id, agent, rejected_until, undelivered).await;
+        }
         if !undelivered.is_empty() {
             if exit_error.is_none() && !failed {
                 // Messages sent while the agent worked: they are its next turn.
@@ -298,6 +433,30 @@ impl AgentManager {
         Ok(())
     }
 
+    /// The agent was refused for its usage limit: back to the top of Ready, to continue the
+    /// session (with any messages it missed) once the limit lifts.
+    async fn requeue_after_limit(
+        self: &Arc<Self>,
+        ticket_id: i64,
+        agent: &str,
+        reported_reset: Option<DateTime<Utc>>,
+        undelivered: Vec<String>,
+    ) -> AppResult<()> {
+        let resumes = self.limit_resets(reported_reset).await?;
+        self.pause(agent, resumes).await?;
+        let prompt: Vec<String> =
+            std::iter::once(CONTINUE_AFTER_LIMIT.to_string()).chain(undelivered).collect();
+        let ticket = repo::requeue(&self.db, ticket_id, &prompt.join("\n\n")).await?;
+        let at = resumes.with_timezone(&chrono::Local).format("%a %H:%M");
+        let message = format!(
+            "Usage limit reached. The ticket is back in Ready and continues by itself when the \
+             limit resets (around {at})."
+        );
+        self.record(ticket_id, EventData::System { message }).await?;
+        self.notifier.ticket_changed(&ticket);
+        self.kick().await // tickets of other agents may still start
+    }
+
     async fn set_status(&self, ticket_id: i64, status: TicketStatus) -> AppResult<Ticket> {
         let ticket = repo::set_status(&self.db, ticket_id, status).await?;
         self.notifier.ticket_changed(&ticket);
@@ -308,6 +467,15 @@ impl AgentManager {
         let event = repo::append_event(&self.db, ticket_id, data).await?;
         self.notifier.event_added(&event);
         Ok(())
+    }
+}
+
+/// The agent a claimed ticket runs on: a session can only be continued by the agent that
+/// started it (mirrors `launch`).
+fn run_agent<'a>(ticket: &'a Ticket, default: &'a str) -> &'a str {
+    match (&ticket.pending_prompt, &ticket.agent_session_id, &ticket.agent) {
+        (Some(_), Some(_), Some(agent)) => agent,
+        _ => default,
     }
 }
 
@@ -708,6 +876,79 @@ mod tests {
         assert_eq!(e.status(t).await, TicketStatus::InProgress);
         let last = e.fake.requests().pop().unwrap();
         assert_eq!((last.prompt.as_str(), last.resume.as_deref()), ("try again", Some("s-1")));
+    }
+
+    #[tokio::test]
+    async fn a_reached_limit_requeues_the_ticket_and_pauses_the_agent() {
+        let e = env().await;
+        let p = e.project().await;
+        let t = e.ready(p, "task").await;
+        let later = e.ready(p, "later").await;
+        let reset = Utc::now() + chrono::Duration::hours(2);
+        let limits = crate::models::UsageLimits { rejected_until: Some(reset), ..Default::default() };
+        let refused = EventData::TurnResult {
+            is_error: true,
+            text: Some("You've hit your limit".into()),
+            cost_usd: 0.0,
+            input_tokens: 0,
+            output_tokens: 0,
+            duration_ms: 0,
+        };
+        e.manager.reply(t, "also this").await.unwrap(); // reaches the agent mid-turn
+        e.fake
+            .finish(
+                0,
+                vec![
+                    AgentEvent::Session("s-1".into()),
+                    AgentEvent::Limits(limits),
+                    AgentEvent::LimitReached,
+                    AgentEvent::Transcript(refused),
+                    AgentEvent::Undelivered("also this".into()),
+                ],
+            )
+            .await;
+        e.wait_for(t, TicketStatus::Ready).await;
+
+        // Back on top of Ready, and nothing starts while the agent is paused.
+        let ticket = repo::get_ticket(&e.db, t).await.unwrap();
+        let other = repo::get_ticket(&e.db, later).await.unwrap();
+        assert!(ticket.position < other.position);
+        assert_eq!(ticket.pending_prompt.as_deref(), Some(&*format!("{CONTINUE_AFTER_LIMIT}\n\nalso this")));
+        assert_eq!(e.manager.usage().await.unwrap().paused_until, Some(reset + RESET_MARGIN));
+        e.manager.kick().await.unwrap();
+        e.ready(e.project().await, "elsewhere").await;
+        assert_eq!(e.fake.requests().len(), 1);
+        let events = repo::list_events(&e.db, t).await.unwrap();
+        assert!(events.iter().any(
+            |ev| matches!(&ev.data, EventData::System { message } if message.contains("Usage limit reached"))
+        ));
+
+        // Other agents still run.
+        let mut settings = repo::get_settings(&e.db).await.unwrap();
+        settings.agent = "opencode".into();
+        repo::save_settings(&e.db, &settings).await.unwrap();
+        let free = e.ready(e.project().await, "on opencode").await;
+        assert_eq!(e.status(free).await, TicketStatus::InProgress);
+        assert_eq!(e.status(t).await, TicketStatus::Ready, "its session stays with Claude");
+
+        // Once the pause is lifted, the ticket continues its session first.
+        e.manager.resume_now().await.unwrap();
+        assert_eq!(e.status(t).await, TicketStatus::InProgress);
+        assert_eq!(e.status(later).await, TicketStatus::Ready);
+        let resumed = e.fake.requests().into_iter().find(|r| r.resume.is_some()).unwrap();
+        assert_eq!((resumed.resume.as_deref(), resumed.options.agent.as_str()), (Some("s-1"), "claude"));
+        assert!(resumed.prompt.starts_with(CONTINUE_AFTER_LIMIT));
+    }
+
+    #[tokio::test]
+    async fn the_watcher_resumes_when_the_pause_runs_out() {
+        let e = env().await;
+        tokio::spawn(e.manager.clone().watch());
+        e.manager.pause("claude", Utc::now() + chrono::Duration::milliseconds(100)).await.unwrap();
+        let t = e.ready(e.project().await, "task").await;
+        assert_eq!(e.status(t).await, TicketStatus::Ready);
+        e.wait_for(t, TicketStatus::InProgress).await;
+        assert_eq!(e.manager.usage().await.unwrap().paused_until, None);
     }
 
     #[tokio::test]
