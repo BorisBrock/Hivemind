@@ -344,6 +344,11 @@ export type TicketPatch_Deserialize = {
 	 *  agent picks it up with its next turn.
 	 */
 	model?: ModelChoice | null,
+	/**
+	 *  Feedback for the agent of a ticket sent back from Done to Planning; it becomes the next
+	 *  prompt of the same session. Only in Planning, only with a session; empty clears it.
+	 */
+	feedback?: string | null,
 };
 
 export type TicketPatch_Serialize = {
@@ -355,6 +360,11 @@ export type TicketPatch_Serialize = {
 	 *  agent picks it up with its next turn.
 	 */
 	model?: ModelChoice | null,
+	/**
+	 *  Feedback for the agent of a ticket sent back from Done to Planning; it becomes the next
+	 *  prompt of the same session. Only in Planning, only with a session; empty clears it.
+	 */
+	feedback: string | null,
 };
 
 export type TicketStatus = "planning" | "ready" | "in_progress" | "needs_input" | "done";

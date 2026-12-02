@@ -86,10 +86,11 @@ pub enum TicketStatus {
 
 impl TicketStatus {
     /// Moves the user may make on the board. Everything else goes through the agent manager
-    /// (sending a Done ticket back needs a comment, so it is not a plain move).
+    /// (sending a Done ticket straight to Ready needs a comment, so it is not a plain move).
+    /// Done → Planning keeps the agent session, so feedback can be written there at leisure.
     pub fn user_can_move_to(self, to: TicketStatus) -> bool {
         use TicketStatus::*;
-        self == to || matches!((self, to), (Planning, Ready) | (Ready, Planning))
+        self == to || matches!((self, to), (Planning, Ready) | (Ready, Planning) | (Done, Planning))
     }
 
     /// The agent is running or waiting for the user.
@@ -224,6 +225,9 @@ pub struct TicketPatch {
     #[serde(default, deserialize_with = "double_option")]
     #[specta(optional, type = Option<ModelChoice>)]
     pub model: Option<Option<ModelChoice>>,
+    /// Feedback for the agent of a ticket sent back from Done to Planning; it becomes the next
+    /// prompt of the same session. Only in Planning, only with a session; empty clears it.
+    pub feedback: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]

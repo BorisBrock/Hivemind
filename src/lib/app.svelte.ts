@@ -35,7 +35,12 @@ export const COLUMNS: { status: TicketStatus; label: string }[] = [
 
 /** Mirrors `TicketStatus::user_can_move_to` in the backend. */
 export function userCanMove(from: TicketStatus, to: TicketStatus) {
-  return from === to || (from === "planning" && to === "ready") || (from === "ready" && to === "planning");
+  return (
+    from === to ||
+    (from === "planning" && to === "ready") ||
+    (from === "ready" && to === "planning") ||
+    (from === "done" && to === "planning")
+  );
 }
 
 /** First non-heading line of a ticket's prompt, without markdown syntax, as a card preview. */

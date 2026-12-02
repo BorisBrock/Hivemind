@@ -248,8 +248,8 @@ pub async fn create_ticket(db: &SqlitePool, new: NewTicket) -> AppResult<Ticket>
     get_ticket(db, id).await
 }
 
-/// The title and the model can always change; the body (the agent's prompt) and `parallel`
-/// only in Planning.
+/// The title and the model can always change; the body (the agent's prompt), `parallel` and
+/// the feedback only in Planning.
 pub async fn update_ticket(db: &SqlitePool, id: i64, patch: TicketPatch) -> AppResult<Ticket> {
     let mut t = get_ticket(db, id).await?;
     if t.archived_at.is_some() {
@@ -274,16 +274,23 @@ pub async fn update_ticket(db: &SqlitePool, id: i64, patch: TicketPatch) -> AppR
         (t.model, t.model_agent) =
             model.filter(|m| !m.model.trim().is_empty()).map(|m| (m.model, m.agent)).unzip();
     }
+    if let Some(feedback) = patch.feedback {
+        if t.status != TicketStatus::Planning || t.agent_session_id.is_none() {
+            return Err(AppError::NotEditable);
+        }
+        t.pending_prompt = Some(feedback.trim().to_string()).filter(|f| !f.is_empty());
+    }
     t.updated_at = Utc::now();
     sqlx::query(
-        "UPDATE tickets SET title = ?, body = ?, parallel = ?, model = ?, model_agent = ?, updated_at = ?
-         WHERE id = ?",
+        "UPDATE tickets SET title = ?, body = ?, parallel = ?, model = ?, model_agent = ?,
+         pending_prompt = ?, updated_at = ? WHERE id = ?",
     )
     .bind(&t.title)
     .bind(&t.body)
     .bind(t.parallel)
     .bind(&t.model)
     .bind(&t.model_agent)
+    .bind(&t.pending_prompt)
     .bind(t.updated_at)
     .bind(id)
     .execute(db)
@@ -302,6 +309,10 @@ pub async fn move_ticket(
     let mut t = get_ticket(db, id).await?;
     if t.archived_at.is_some() || !t.status.user_can_move_to(to) {
         return Err(AppError::InvalidTransition { from: t.status, to });
+    }
+    // A ticket sent back from Done continues its session, which needs something to say.
+    if to == TicketStatus::Ready && t.agent_session_id.is_some() && t.pending_prompt.is_none() {
+        return Err(invalid("write feedback for the agent before sending the ticket to Ready"));
     }
     let column: Vec<(i64, f64)> =
         sqlx::query_as("SELECT id, position FROM tickets WHERE status = ? AND id != ? ORDER BY position")
@@ -772,6 +783,31 @@ mod tests {
 
         let err = move_ticket(&db, t1.id, TicketStatus::Done, None).await.unwrap_err();
         assert!(matches!(err, AppError::InvalidTransition { .. }));
+    }
+
+    #[tokio::test]
+    async fn done_ticket_goes_back_to_planning_with_its_session() {
+        let db = db::open_in_memory().await.unwrap();
+        let p = project(&db, "p").await;
+        let t = ticket(&db, p.id, "t").await;
+        let feedback = |f: &str| TicketPatch { feedback: Some(f.into()), ..Default::default() };
+        assert!(matches!(update_ticket(&db, t.id, feedback("x")).await, Err(AppError::NotEditable)));
+
+        set_session(&db, t.id, "s1", "claude").await.unwrap();
+        set_status(&db, t.id, TicketStatus::Done).await.unwrap();
+        let back = move_ticket(&db, t.id, TicketStatus::Planning, None).await.unwrap();
+        assert_eq!(back.status, TicketStatus::Planning);
+        assert_eq!(get_ticket(&db, t.id).await.unwrap().agent_session_id.as_deref(), Some("s1"));
+
+        let err = move_ticket(&db, t.id, TicketStatus::Ready, None).await.unwrap_err();
+        assert!(matches!(err, AppError::Invalid { .. }), "feedback required");
+        assert_eq!(update_ticket(&db, t.id, feedback("  ")).await.unwrap().pending_prompt, None);
+        update_ticket(&db, t.id, feedback(" fix it ")).await.unwrap();
+        move_ticket(&db, t.id, TicketStatus::Ready, None).await.unwrap();
+
+        let plan = claim_next_ready(&db, p.id).await.unwrap().unwrap();
+        assert_eq!(plan.prompt, "fix it");
+        assert_eq!(plan.resume.as_deref(), Some("s1"));
     }
 
     #[tokio::test]

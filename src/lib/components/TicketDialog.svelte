@@ -64,7 +64,14 @@
   });
   const effectiveTitle = $derived(title.trim() || fallbackTitle);
 
-  const editable = $derived(dialog.mode === "create" || (ticket?.status === "planning" && !trashed));
+  /** A Done ticket sent back to Planning: it keeps its session; the user writes feedback. */
+  const followUp = $derived(ticket?.status === "planning" && !!ticket.agentSessionId && !trashed);
+  const editable = $derived(
+    dialog.mode === "create" || (ticket?.status === "planning" && !trashed && !followUp),
+  );
+  /** Feedback draft for a follow-up; it becomes the next prompt of the same session. */
+  let feedback = $state(untrack(() => initial.ticket?.pendingPrompt ?? ""));
+  const feedbackDirty = $derived(followUp && feedback.trim() !== (ticket?.pendingPrompt ?? ""));
   const project = $derived(projectId !== undefined ? app.projectsById.get(projectId) : undefined);
   const statusLabel = $derived(
     trashed ? "In the trash" : COLUMNS.find((c) => c.status === ticket?.status)?.label,
@@ -105,7 +112,9 @@
 
   /** Anything typed that would be lost by closing without saving. */
   const unsaved = $derived(
-    (dialog.mode === "create" ? !!(title.trim() || body.trim()) : editable && dirty) || !!message.trim(),
+    (dialog.mode === "create" ? !!(title.trim() || body.trim()) : editable && dirty) ||
+      feedbackDirty ||
+      !!message.trim(),
   );
 
   /** Asks before discarding unsaved input; true if it's fine to close. */
@@ -205,6 +214,34 @@
 
   async function move(to: "planning") {
     if (ticket && (await app.moveTicket(ticket.id, to))) close();
+  }
+
+  /** Done → Planning; a comment typed so far is kept as the feedback draft. */
+  async function backToPlanning() {
+    if (!ticket || !(await app.moveTicket(ticket.id, "planning"))) return;
+    if (message.trim() && !(await app.updateTicket(ticket.id, { feedback: message }))) return;
+    message = "";
+    close();
+  }
+
+  /** Saves the feedback of a follow-up; optionally sends it to Ready afterwards. */
+  async function saveFeedback(sendToReady: boolean) {
+    if (!ticket) return;
+    if (feedbackDirty && !(await app.updateTicket(ticket.id, { feedback }))) return;
+    if (sendToReady && !(await app.moveTicket(ticket.id, "ready"))) return;
+    close();
+  }
+
+  /** Ctrl+S saves the feedback, Ctrl+Enter saves it and sends the ticket to Ready. */
+  function feedbackShortcut(e: KeyboardEvent) {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    if (e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      if (feedbackDirty) saveFeedback(false);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (feedback.trim()) saveFeedback(true);
+    }
   }
 
   /** Deleting or closing moves the ticket to the trash, so only unsaved input is worth asking about. */
@@ -344,6 +381,22 @@
           onkeydown={(e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && send()}
           onpaste={pasteIntoMessage}></textarea>
         <ImageStrip text={message} />
+      {:else if followUp}
+        <textarea
+          class="h-24 w-full shrink-0 resize-none rounded-lg border border-line bg-raised p-3 outline-none focus:border-(--project)"
+          bind:value={feedback}
+          spellcheck={false}
+          placeholder="Feedback for the agent; it continues in the same session once the ticket is Ready… (Ctrl+S to save, Ctrl+Enter to send to Ready)"
+          aria-label="Feedback"
+          onkeydown={feedbackShortcut}
+          onpaste={(e) => {
+            const input = e.currentTarget;
+            const { selectionStart, selectionEnd } = input;
+            pastedImages(e)?.then((text) => {
+              if (text) feedback = feedback.slice(0, selectionStart) + text + feedback.slice(selectionEnd);
+            });
+          }}></textarea>
+        <ImageStrip text={feedback} />
       {/if}
     {/if}
 
@@ -381,6 +434,31 @@
         onclick={() => ticket && app.restoreTicket(ticket.id)}
       >
         Restore
+      </button>
+    {:else if followUp}
+      <button
+        class="rounded-md px-3 py-1.5 text-danger hover:bg-raised"
+        title="Moves the ticket to the trash"
+        onclick={trash}
+      >
+        Delete
+      </button>
+      {@render modelPicker()}
+      <button
+        class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised disabled:opacity-50"
+        disabled={!feedbackDirty}
+        title="Ctrl+S"
+        onclick={() => saveFeedback(false)}
+      >
+        Save
+      </button>
+      <button
+        class="rounded-md bg-accent px-4 py-1.5 font-medium text-bg disabled:opacity-50"
+        disabled={!feedback.trim()}
+        title={feedback.trim() ? "Ctrl+Enter" : "Write feedback for the agent first"}
+        onclick={() => saveFeedback(true)}
+      >
+        Send to Ready
       </button>
     {:else if ticket?.status === "planning"}
       <button
@@ -425,7 +503,14 @@
     {:else if ticket?.status === "done"}
       {@render modelPicker()}
       <button
-        class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised disabled:opacity-50"
+        class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised"
+        title="Keeps the session; write your feedback there and send it to Ready when it's done"
+        onclick={backToPlanning}
+      >
+        Back to Planning
+      </button>
+      <button
+        class="rounded-md border border-line px-3 py-1.5 hover:bg-raised disabled:opacity-50"
         disabled={!message.trim() || sending}
         title="Write a comment for the agent first"
         onclick={() => send()}
