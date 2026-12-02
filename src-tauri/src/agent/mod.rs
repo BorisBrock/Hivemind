@@ -5,6 +5,7 @@ pub mod manager;
 pub mod mcp;
 pub mod opencode;
 pub mod process;
+pub mod vibe;
 
 #[cfg(test)]
 mod e2e;
@@ -84,12 +85,14 @@ pub trait AgentBackend: Send + Sync {
 pub struct Agents {
     pub claude: claude::ClaudeBackend,
     pub opencode: opencode::OpenCodeBackend,
+    pub vibe: vibe::VibeBackend,
 }
 
 impl AgentBackend for Agents {
     fn start(&self, request: RunRequest) -> AppResult<Run> {
         match request.options.agent.as_str() {
             "opencode" => self.opencode.start(request),
+            "vibe" => self.vibe.start(request),
             _ => self.claude.start(request),
         }
     }
@@ -99,6 +102,7 @@ impl AgentBackend for Agents {
 pub async fn check(agent: &str, path: Option<&std::path::Path>) -> AppResult<String> {
     match agent {
         "opencode" => opencode::check(path).await,
+        "vibe" => vibe::check(path).await,
         _ => claude::check(path).await,
     }
 }

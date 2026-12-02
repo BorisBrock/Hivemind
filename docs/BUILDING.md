@@ -20,7 +20,7 @@ and a Rust backend in `src-tauri/`.
 
 - **Windows**: the "Desktop development with C++" workload of Visual Studio Build Tools. WebView2 is
   part of Windows 10/11.
-- To try it out, at least one agent CLI (Claude Code or OpenCode), see the [README](../README.md#-requirements).
+- To try it out, at least one agent CLI (Claude Code, OpenCode or Mistral Vibe), see the [README](../README.md#-requirements).
 
 ## Development
 
@@ -85,14 +85,14 @@ HIVEMIND_CLAUDE_MODEL=haiku HIVEMIND_OPENCODE_MODEL=opencode/big-pickle \
   cargo test agent::e2e -- --ignored --nocapture --test-threads 1
 ```
 
-Add `claude` or `opencode` to the filter (`agent::e2e::opencode`) to test one agent.
+Add `claude`, `opencode` or `vibe` to the filter (`agent::e2e::vibe`) to test one agent.
 
 ## Environment variables
 
 | Variable | Purpose |
 |---|---|
-| `HIVEMIND_CLAUDE_BIN`, `HIVEMIND_OPENCODE_BIN` | Agent executable when none is set in Settings |
-| `HIVEMIND_CLAUDE_MODEL`, `HIVEMIND_OPENCODE_MODEL` | Model when none is set in Settings |
+| `HIVEMIND_CLAUDE_BIN`, `HIVEMIND_OPENCODE_BIN`, `HIVEMIND_VIBE_BIN` | Agent executable when none is set in Settings |
+| `HIVEMIND_CLAUDE_MODEL`, `HIVEMIND_OPENCODE_MODEL`, `HIVEMIND_VIBE_MODEL` | Model when none is set in Settings |
 
 ## App data
 

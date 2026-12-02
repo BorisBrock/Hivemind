@@ -92,8 +92,10 @@ class AppState {
     agent: "claude",
     claudePath: "",
     opencodePath: "",
+    vibePath: "",
     claudeModel: "",
     opencodeModel: "",
+    vibeModel: "",
     ungroupedProjects: "top",
   });
   usage = $state<Usage | null>(null);

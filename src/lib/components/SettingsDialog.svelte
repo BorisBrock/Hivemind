@@ -22,6 +22,14 @@
       modelKey: "opencodeModel",
       modelHint: "OpenCode's default (provider/model, e.g. opencode/big-pickle)",
     },
+    {
+      id: "vibe",
+      label: "Mistral Vibe",
+      exe: "vibe",
+      pathKey: "vibePath",
+      modelKey: "vibeModel",
+      modelHint: "Vibe's default (model alias, e.g. mistral-medium-3.5)",
+    },
   ] as const;
   type Agent = (typeof AGENTS)[number];
 
@@ -33,6 +41,8 @@
     claudeModel: app.settings.claudeModel,
     opencodePath: app.settings.opencodePath,
     opencodeModel: app.settings.opencodeModel,
+    vibePath: app.settings.vibePath,
+    vibeModel: app.settings.vibeModel,
   });
   let check = $state<{ ok: boolean; text: string } | null>(null);
   let checking = $state(false);

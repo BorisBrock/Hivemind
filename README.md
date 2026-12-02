@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>All your AI coding agents on one Kanban board.</b><br>
-  Write a ticket, drag it to <i>Ready</i>, and let Claude Code or OpenCode do the work – in as many projects at once as you like.
+  Write a ticket, drag it to <i>Ready</i>, and let Claude Code, OpenCode or Mistral Vibe do the work – in as many projects at once as you like.
 </p>
 
 <p align="center">
@@ -48,11 +48,11 @@ Tickets move through **Planning → Ready → In Progress → Needs Input → Do
 the next *Ready* ticket of a project as soon as the previous one is finished. Group your projects
 in the sidebar, search all tickets with `/`, and restore closed tickets from the **Trash**.
 
-### 🤖 Claude Code and OpenCode
+### 🤖 Claude Code, OpenCode and Mistral Vibe
 
-Hivemind runs [Claude Code](https://claude.com/claude-code) or [OpenCode](https://opencode.ai)
-headless and shows their work as a readable transcript: messages, tool calls, files touched,
-results. Pick the agent and model in Settings.
+Hivemind runs [Claude Code](https://claude.com/claude-code), [OpenCode](https://opencode.ai) or
+[Mistral Vibe](https://mistral.ai/vibe) headless and shows their work as a readable transcript:
+messages, tool calls, files touched, results. Pick the agent and model in Settings.
 
 ### 🙋 Questions with one-click answers
 
@@ -63,7 +63,7 @@ type your own.
 ### 🗣️ Talk to a working agent
 
 "What are you doing right now?" – send a message while the agent is still busy. Claude Code reads
-it at its next step; OpenCode gets it as its next turn.
+it at its next step; OpenCode and Mistral Vibe get it as their next turn.
 
 ### 🖼️ Screenshots in, previews out
 
@@ -159,6 +159,7 @@ Hivemind drives an agent CLI that you install and sign in to yourself – at lea
 - **[Claude Code](https://docs.claude.com/en/docs/claude-code/setup)** (`claude`). On Windows,
   Claude Code also needs [Git for Windows](https://git-scm.com).
 - **[OpenCode](https://opencode.ai)** (`opencode`) 1.18 or newer.
+- **[Mistral Vibe](https://docs.mistral.ai/vibe/code/overview)** (`vibe`).
 
 Hivemind finds them on your `PATH`; otherwise set the path in **Settings**, where **Check** tells
 you whether it works.
@@ -205,4 +206,4 @@ Hivemind is built with [Tauri 2](https://v2.tauri.app), [Svelte 5](https://svelt
 
 Hivemind is free and open source under the [MIT License](LICENSE).
 
-Hivemind is an independent project and is not affiliated with Anthropic or the OpenCode project.
+Hivemind is an independent project and is not affiliated with Anthropic, the OpenCode project or Mistral AI.

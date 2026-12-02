@@ -43,7 +43,7 @@
     ],
     "category": "DeveloperTool",
     "shortDescription": "A board for running AI coding agents across projects",
-    "longDescription": "Hivemind runs coding agents such as Claude Code and OpenCode headless, one ticket per project at a time, and shows their work on a Kanban board.",
+    "longDescription": "Hivemind runs coding agents such as Claude Code, OpenCode and Mistral Vibe headless, one ticket per project at a time, and shows their work on a Kanban board.",
     "publisher": "Boris Brock",
     "copyright": "\u00a9 2026 Boris Brock",
     "windows": {

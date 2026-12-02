@@ -202,15 +202,17 @@ pub struct TicketPatch {
 pub struct Settings {
     pub theme: String,
     pub palette: String,
-    /// Agent for new sessions: `claude` or `opencode`.
+    /// Agent for new sessions: `claude`, `opencode` or `vibe`.
     pub agent: String,
     /// Paths of the agent executables; empty means "find it on PATH".
     pub claude_path: String,
     pub opencode_path: String,
-    /// Models passed to the agents (e.g. `sonnet`, `opencode/big-pickle`); empty means the
-    /// agent's own default.
+    pub vibe_path: String,
+    /// Models passed to the agents (e.g. `sonnet`, `opencode/big-pickle`, a Vibe model alias);
+    /// empty means the agent's own default.
     pub claude_model: String,
     pub opencode_model: String,
+    pub vibe_model: String,
     /// Where projects without a group are listed in the sidebar: `top` or `bottom`.
     pub ungrouped_projects: String,
 }
@@ -223,8 +225,10 @@ impl Default for Settings {
             agent: "claude".into(),
             claude_path: String::new(),
             opencode_path: String::new(),
+            vibe_path: String::new(),
             claude_model: String::new(),
             opencode_model: String::new(),
+            vibe_model: String::new(),
             ungrouped_projects: "top".into(),
         }
     }
@@ -273,6 +277,7 @@ impl AgentOptions {
         let set = |v: &str| Some(v.trim()).filter(|v| !v.is_empty()).map(String::from);
         let (path, model) = match agent {
             "opencode" => (&s.opencode_path, &s.opencode_model),
+            "vibe" => (&s.vibe_path, &s.vibe_model),
             _ => (&s.claude_path, &s.claude_model),
         };
         Self { agent: agent.into(), binary: set(path).map(Into::into), model: set(model) }

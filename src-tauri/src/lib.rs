@@ -18,6 +18,7 @@ use tauri_specta::{Builder, ErrorHandlingMode, collect_commands, collect_events}
 use agent::claude::ClaudeBackend;
 use agent::manager::AgentManager;
 use agent::opencode::OpenCodeBackend;
+use agent::vibe::VibeBackend;
 
 const BINDINGS_PATH: &str = "../src/lib/bindings.ts";
 
@@ -108,6 +109,7 @@ pub fn run() {
             let backend = Arc::new(agent::Agents {
                 claude: ClaudeBackend::new(&dir, &exe)?,
                 opencode: OpenCodeBackend::new(&dir, &exe)?,
+                vibe: VibeBackend::new(&dir, &exe)?,
             });
             let notifier = Arc::new(events::TauriNotifier(app.handle().clone()));
             let agents = AgentManager::new(pool.clone(), backend, notifier);

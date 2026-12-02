@@ -304,7 +304,7 @@
           placeholder={ticket.status === "needs_input"
             ? "Answer the agent… (Ctrl+Enter to send)"
             : ticket.status === "in_progress"
-              ? ticket.agent === "opencode"
+              ? ticket.agent !== "claude"
                 ? "Message the agent; it reads it once its current turn ends… (Ctrl+Enter to send)"
                 : 'Message the agent while it works, e.g. "What are you doing right now?" (Ctrl+Enter to send)'
               : "Ask for a change; the agent continues in the same session… (Ctrl+Enter to send)"}
