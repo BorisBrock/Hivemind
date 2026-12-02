@@ -71,6 +71,7 @@ impl Env {
             title: "e2e".into(),
             body: body.into(),
             parallel: false,
+            model: None,
         };
         let id = repo::create_ticket(&self.db, t).await.unwrap().id;
         repo::move_ticket(&self.db, id, TicketStatus::Ready, None).await.unwrap();

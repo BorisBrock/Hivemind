@@ -199,7 +199,7 @@ impl AgentManager {
                 (Some(_), Some(agent)) => agent.clone(),
                 _ => settings.agent.clone(),
             };
-            let options = AgentOptions::for_agent(&settings, &agent);
+            let options = AgentOptions::for_ticket(&settings, &agent, &ticket);
             match self.backend.start(RunRequest { cwd, prompt, resume, options }) {
                 Ok(run) => {
                     let active = Active { cancel: run.cancel, messages: run.messages, queued: vec![] };
@@ -423,7 +423,7 @@ mod tests {
         }
 
         async fn ready_with(&self, project_id: i64, body: &str, parallel: bool) -> i64 {
-            let t = NewTicket { project_id, title: body.into(), body: body.into(), parallel };
+            let t = NewTicket { project_id, title: body.into(), body: body.into(), parallel, model: None };
             let id = repo::create_ticket(&self.db, t).await.unwrap().id;
             repo::move_ticket(&self.db, id, TicketStatus::Ready, None).await.unwrap();
             self.manager.kick().await.unwrap();
@@ -544,6 +544,42 @@ mod tests {
                 ("claude".into(), None),
                 ("claude".into(), None),
                 ("opencode".into(), Some("opencode/big-pickle".into()))
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_ticket_model_is_used_only_by_the_agent_it_was_picked_for() {
+        let e = env().await;
+        let mut settings = repo::get_settings(&e.db).await.unwrap();
+        settings.claude_model = "sonnet".into();
+        repo::save_settings(&e.db, &settings).await.unwrap();
+        let pick = |agent: &str, model: &str| {
+            Some(crate::models::ModelChoice { agent: agent.into(), model: model.into() })
+        };
+        for (body, model) in
+            [("own", pick("claude", "opus")), ("other", pick("opencode", "x/y")), ("none", None)]
+        {
+            let t = NewTicket {
+                project_id: e.project().await,
+                title: body.into(),
+                body: body.into(),
+                parallel: false,
+                model,
+            };
+            let id = repo::create_ticket(&e.db, t).await.unwrap().id;
+            repo::move_ticket(&e.db, id, TicketStatus::Ready, None).await.unwrap();
+        }
+        e.manager.kick().await.unwrap();
+        let mut models: Vec<_> =
+            e.fake.requests().into_iter().map(|r| (r.prompt, r.options.model.unwrap_or_default())).collect();
+        models.sort();
+        assert_eq!(
+            models,
+            [
+                ("none".into(), "sonnet".into()),
+                ("other".into(), "sonnet".into()),
+                ("own".into(), "opus".into())
             ]
         );
     }

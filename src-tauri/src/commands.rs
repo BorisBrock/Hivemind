@@ -188,6 +188,15 @@ pub async fn check_agent(agent: String, path: String) -> AppResult<String> {
     crate::agent::check(&agent, path).await
 }
 
+/// Models that can be picked for tickets run by `agent` (whose executable is at `path`, or
+/// found on PATH when empty).
+#[tauri::command]
+#[specta::specta]
+pub async fn list_models(agent: String, path: String) -> AppResult<Vec<ModelOption>> {
+    let path = Some(path.trim()).filter(|p| !p.is_empty()).map(std::path::Path::new);
+    crate::agent::models(&agent, path).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_settings(db: Db<'_>) -> AppResult<Settings> {

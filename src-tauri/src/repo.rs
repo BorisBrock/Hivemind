@@ -225,15 +225,19 @@ pub async fn get_ticket(db: &SqlitePool, id: i64) -> AppResult<Ticket> {
 pub async fn create_ticket(db: &SqlitePool, new: NewTicket) -> AppResult<Ticket> {
     get_project(db, new.project_id).await?;
     let title = non_empty(&new.title, "title")?;
+    let model = new.model.as_ref().filter(|m| !m.model.trim().is_empty());
     let now = Utc::now();
     let id = sqlx::query(
-        "INSERT INTO tickets (project_id, title, body, parallel, status, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO tickets (project_id, title, body, parallel, model, model_agent, status, position,
+           created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(new.project_id)
     .bind(title)
     .bind(&new.body)
     .bind(new.parallel)
+    .bind(model.map(|m| &m.model))
+    .bind(model.map(|m| &m.agent))
     .bind(TicketStatus::Planning)
     .bind(end_of_column(db, TicketStatus::Planning).await?)
     .bind(now)
@@ -244,7 +248,8 @@ pub async fn create_ticket(db: &SqlitePool, new: NewTicket) -> AppResult<Ticket>
     get_ticket(db, id).await
 }
 
-/// The title can always change; the body (the agent's prompt) and `parallel` only in Planning.
+/// The title and the model can always change; the body (the agent's prompt) and `parallel`
+/// only in Planning.
 pub async fn update_ticket(db: &SqlitePool, id: i64, patch: TicketPatch) -> AppResult<Ticket> {
     let mut t = get_ticket(db, id).await?;
     if t.archived_at.is_some() {
@@ -265,15 +270,24 @@ pub async fn update_ticket(db: &SqlitePool, id: i64, patch: TicketPatch) -> AppR
         }
         t.parallel = parallel;
     }
+    if let Some(model) = patch.model {
+        (t.model, t.model_agent) =
+            model.filter(|m| !m.model.trim().is_empty()).map(|m| (m.model, m.agent)).unzip();
+    }
     t.updated_at = Utc::now();
-    sqlx::query("UPDATE tickets SET title = ?, body = ?, parallel = ?, updated_at = ? WHERE id = ?")
-        .bind(&t.title)
-        .bind(&t.body)
-        .bind(t.parallel)
-        .bind(t.updated_at)
-        .bind(id)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE tickets SET title = ?, body = ?, parallel = ?, model = ?, model_agent = ?, updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(&t.title)
+    .bind(&t.body)
+    .bind(t.parallel)
+    .bind(&t.model)
+    .bind(&t.model_agent)
+    .bind(t.updated_at)
+    .bind(id)
+    .execute(db)
+    .await?;
     Ok(t)
 }
 
@@ -660,7 +674,7 @@ mod tests {
     async fn ticket(db: &SqlitePool, project_id: i64, title: &str) -> Ticket {
         create_ticket(
             db,
-            NewTicket { project_id, title: title.into(), body: "do it".into(), parallel: false },
+            NewTicket { project_id, title: title.into(), body: "do it".into(), parallel: false, model: None },
         )
         .await
         .unwrap()
@@ -794,7 +808,7 @@ mod tests {
         // Parallel tickets start regardless, and don't block the queue.
         let q = create_ticket(
             &db,
-            NewTicket { project_id: p.id, title: "q".into(), body: "?".into(), parallel: true },
+            NewTicket { project_id: p.id, title: "q".into(), body: "?".into(), parallel: true, model: None },
         )
         .await
         .unwrap();

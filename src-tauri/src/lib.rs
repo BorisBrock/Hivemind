@@ -50,6 +50,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::cancel_ticket,
             commands::get_usage,
             commands::check_agent,
+            commands::list_models,
             commands::get_settings,
             commands::save_settings,
             commands::git_branch,
@@ -100,6 +101,10 @@ pub fn run() {
         .setup(move |app| {
             builder.mount_events(app);
             let dir = app.path().app_data_dir()?;
+            // Debug builds keep their own data, so that testing a new migration cannot lock the
+            // installed release build out of the shared database.
+            #[cfg(debug_assertions)]
+            let dir = dir.join("dev");
             std::fs::create_dir_all(&dir)?;
             let pool = tauri::async_runtime::block_on(db::open(&dir.join(legacy::DB)))?;
             let attachments = dir.join(attachments::FOLDER);

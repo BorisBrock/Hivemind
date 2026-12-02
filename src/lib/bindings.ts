@@ -40,6 +40,11 @@ export const commands = {
 	getUsage: () => __TAURI_INVOKE<Usage_Serialize>("get_usage"),
 	/**  Checks that the agent CLI can be found and runs; returns its version. */
 	checkAgent: (agent: string, path: string) => __TAURI_INVOKE<string>("check_agent", { agent, path }),
+	/**
+	 *  Models that can be picked for tickets run by `agent` (whose executable is at `path`, or
+	 *  found on PATH when empty).
+	 */
+	listModels: (agent: string, path: string) => __TAURI_INVOKE<ModelOption[]>("list_models", { agent, path }),
 	getSettings: () => __TAURI_INVOKE<Settings_Serialize>("get_settings"),
 	saveSettings: (settings: Settings_Deserialize) => __TAURI_INVOKE<null>("save_settings", { settings }),
 	/**  Checked-out git branch of `path`, or `None` if it isn't in a git repository. */
@@ -132,6 +137,19 @@ export type LocalFile = {
 	canOpen: boolean,
 };
 
+/**  A model for one agent, e.g. `opus` for `claude` or `opencode/big-pickle` for `opencode`. */
+export type ModelChoice = {
+	agent: string,
+	model: string,
+};
+
+/**  An entry of the model picker. */
+export type ModelOption = {
+	/**  Passed to the agent's `--model`. */
+	id: string,
+	label: string,
+};
+
 export type NewProject = NewProject_Serialize | NewProject_Deserialize;
 
 export type NewProject_Deserialize = {
@@ -157,6 +175,8 @@ export type NewTicket_Deserialize = {
 	title: string,
 	body: string,
 	parallel?: boolean,
+	/**  `None` runs the agent's default model. */
+	model?: ModelChoice | null,
 };
 
 export type NewTicket_Serialize = {
@@ -164,6 +184,8 @@ export type NewTicket_Serialize = {
 	title: string,
 	body: string,
 	parallel: boolean,
+	/**  `None` runs the agent's default model. */
+	model: ModelChoice | null,
 };
 
 export type Project = Project_Serialize | Project_Deserialize;
@@ -317,12 +339,22 @@ export type TicketPatch_Deserialize = {
 	title?: string | null,
 	body?: string | null,
 	parallel?: boolean | null,
+	/**
+	 *  `Some(None)` goes back to the agent's default model. Can change at any time; a running
+	 *  agent picks it up with its next turn.
+	 */
+	model?: ModelChoice | null,
 };
 
 export type TicketPatch_Serialize = {
 	title: string | null,
 	body: string | null,
 	parallel: boolean | null,
+	/**
+	 *  `Some(None)` goes back to the agent's default model. Can change at any time; a running
+	 *  agent picks it up with its next turn.
+	 */
+	model?: ModelChoice | null,
 };
 
 export type TicketStatus = "planning" | "ready" | "in_progress" | "needs_input" | "done";
@@ -347,6 +379,12 @@ export type Ticket_Deserialize = {
 	updatedAt: string,
 	/**  When the ticket was closed and moved to the trash; `None` while it is on the board. */
 	archivedAt?: string | null,
+	/**
+	 *  Model picked for this ticket and the agent it was picked for. Only used when that agent
+	 *  runs the ticket; otherwise (and when `None`) the agent's default from the settings applies.
+	 */
+	model?: string | null,
+	modelAgent?: string | null,
 };
 
 export type Ticket_Serialize = {
@@ -369,6 +407,12 @@ export type Ticket_Serialize = {
 	updatedAt: string,
 	/**  When the ticket was closed and moved to the trash; `None` while it is on the board. */
 	archivedAt: string | null,
+	/**
+	 *  Model picked for this ticket and the agent it was picked for. Only used when that agent
+	 *  runs the ticket; otherwise (and when `None`) the agent's default from the settings applies.
+	 */
+	model: string | null,
+	modelAgent: string | null,
 };
 
 /**  What the status bar shows. */

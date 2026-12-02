@@ -210,7 +210,9 @@
       </label>
 
       <label class="block">
-        <span class="mb-1 block text-xs font-medium text-muted">Model</span>
+        <span class="mb-1 block text-xs font-medium text-muted"
+          >Default model (tickets can pick their own)</span
+        >
         <input
           class="w-full rounded-md border border-line bg-raised px-3 py-2 font-mono text-sm outline-none focus:border-accent"
           bind:value={drafts[agent.modelKey]}

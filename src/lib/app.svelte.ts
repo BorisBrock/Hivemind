@@ -3,6 +3,7 @@ import {
   events,
   type AppError,
   type GroupPatch,
+  type ModelOption,
   type NewProject,
   type NewTicket,
   type ProjectGroup,
@@ -116,6 +117,10 @@ class AppState {
   /** Transcripts of tickets opened in this session, kept live by backend events. */
   transcripts = $state<Record<number, TicketEvent[]>>({});
 
+  /** Models offered per agent and executable path, loaded on first use. */
+  private models = $state<Record<string, { options: ModelOption[]; error?: string }>>({});
+  private modelRequests = new Set<string>();
+
   /** Board search; matches title, prompt and project name. */
   search = $state("");
 
@@ -167,6 +172,21 @@ class AppState {
     applyAppearance(next.theme, next.palette);
     this.settings = next;
     await this.run(() => commands.saveSettings(next));
+  }
+
+  /** Models offered for `agent`; undefined while they load (started on the first call). */
+  modelsFor(agent: string) {
+    const path = agent === "opencode" ? this.settings.opencodePath : this.settings.claudePath;
+    const key = `${agent}\n${path}`;
+    // Tracked outside the state: this runs while rendering, where state must not change.
+    if (!this.modelRequests.has(key)) {
+      this.modelRequests.add(key);
+      commands
+        .listModels(agent, path)
+        .then((options) => (this.models[key] = { options }))
+        .catch((e) => (this.models[key] = { options: [], error: errorMessage(e) }));
+    }
+    return this.models[key];
   }
 
   /** Agent-driven changes arrive as events from the backend. */

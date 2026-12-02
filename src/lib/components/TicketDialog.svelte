@@ -9,6 +9,7 @@
   import Markdown from "./Markdown.svelte";
   import MarkdownEditor from "./MarkdownEditor.svelte";
   import Modal from "./Modal.svelte";
+  import ModelPicker from "./ModelPicker.svelte";
   import Transcript from "./Transcript.svelte";
 
   let { dialog }: { dialog: TicketDialogState } = $props();
@@ -36,6 +37,13 @@
   let body = $state(initial.ticket?.body ?? "");
   let parallel = $state(initial.ticket?.parallel ?? false);
 
+  /** The agent that will run the ticket: a session continues with its own agent. */
+  const agent = $derived(ticket?.agentSessionId && ticket.agent ? ticket.agent : app.settings.agent);
+  /** The ticket's model, if it was picked for the agent that will run it. */
+  const savedModel = $derived(ticket?.modelAgent === agent ? (ticket?.model ?? null) : null);
+  /** Model draft while the prompt is editable; otherwise a pick is saved right away. */
+  let model = $state<string | null>(untrack(() => savedModel));
+
   /** Title used when the title field is left empty: the body's first line, minus Markdown. */
   const fallbackTitle = $derived.by(() => {
     const line = body
@@ -62,8 +70,21 @@
     trashed ? "In the trash" : COLUMNS.find((c) => c.status === ticket?.status)?.label,
   );
   const dirty = $derived(
-    !!ticket && (title !== ticket.title || body !== ticket.body || parallel !== ticket.parallel),
+    !!ticket &&
+      (title !== ticket.title ||
+        body !== ticket.body ||
+        parallel !== ticket.parallel ||
+        model !== savedModel),
   );
+  const modelChoice = $derived(model ? { agent, model } : null);
+
+  async function pickModel(picked: string | null) {
+    model = picked;
+    if (ticket && !editable) {
+      const saved = await app.updateTicket(ticket.id, { model: modelChoice });
+      if (!saved) model = savedModel;
+    }
+  }
 
   const transcript = $derived(ticket ? app.transcripts[ticket.id] : undefined);
   $effect(() => {
@@ -150,10 +171,18 @@
     let saved;
     if (dialog.mode === "create") {
       if (projectId === undefined) return;
-      saved = await app.createTicket({ projectId, title: effectiveTitle, body, parallel });
+      saved = await app.createTicket({
+        projectId,
+        title: effectiveTitle,
+        body,
+        parallel,
+        model: modelChoice,
+      });
       if (saved) app.lastTicketProjectId = projectId;
     } else if (ticket) {
-      saved = dirty ? await app.updateTicket(ticket.id, { title: effectiveTitle, body, parallel }) : ticket;
+      saved = dirty
+        ? await app.updateTicket(ticket.id, { title: effectiveTitle, body, parallel, model: modelChoice })
+        : ticket;
     }
     if (!saved) return;
     if (sendToReady && !(await app.moveTicket(saved.id, "ready"))) return;
@@ -194,6 +223,10 @@
     if (confirmed && (await app.deleteTicket(ticket.id))) close();
   }
 </script>
+
+{#snippet modelPicker()}
+  <ModelPicker {agent} value={editable ? model : savedModel} onchange={pickModel} />
+{/snippet}
 
 {#snippet parallelToggle()}
   <label
@@ -321,6 +354,7 @@
 
   {#snippet footer()}
     {#if dialog.mode === "create"}
+      {@render modelPicker()}
       {@render parallelToggle()}
       <button class="ml-auto rounded-md px-3 py-1.5 hover:bg-raised" onclick={cancelCreate}>Cancel</button>
       <button
@@ -356,6 +390,7 @@
       >
         Delete
       </button>
+      {@render modelPicker()}
       {@render parallelToggle()}
       <button
         class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised disabled:opacity-50"
@@ -380,6 +415,7 @@
       >
         Delete
       </button>
+      {@render modelPicker()}
       <button
         class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised"
         onclick={() => move("planning")}
@@ -387,6 +423,7 @@
         Back to Planning
       </button>
     {:else if ticket?.status === "done"}
+      {@render modelPicker()}
       <button
         class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised disabled:opacity-50"
         disabled={!message.trim() || sending}
@@ -405,6 +442,7 @@
     {:else if ticket?.status === "needs_input"}
       <button class="rounded-md px-3 py-1.5 text-danger hover:bg-raised" onclick={cancel}>Cancel agent</button
       >
+      {@render modelPicker()}
       <button
         class="ml-auto rounded-md bg-accent px-4 py-1.5 font-medium text-bg disabled:opacity-50"
         disabled={!message.trim() || sending}
@@ -415,6 +453,7 @@
     {:else if ticket?.status === "in_progress"}
       <button class="rounded-md px-3 py-1.5 text-danger hover:bg-raised" onclick={cancel}>Cancel agent</button
       >
+      {@render modelPicker()}
       <button
         class="ml-auto rounded-md bg-accent px-4 py-1.5 font-medium text-bg disabled:opacity-50"
         disabled={!message.trim() || sending}

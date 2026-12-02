@@ -20,7 +20,7 @@ use super::{
 };
 use crate::attachments;
 use crate::error::AppResult;
-use crate::models::{EventData, UsageLimits, UsageWindow};
+use crate::models::{EventData, ModelOption, UsageLimits, UsageWindow};
 
 const LABEL: &str = "Claude Code";
 
@@ -79,6 +79,15 @@ fn find(configured: Option<&Path>) -> AppResult<PathBuf> {
 /// Runs `claude --version` to check the setup; returns the version line.
 pub async fn check(configured: Option<&Path>) -> AppResult<String> {
     process::version(&find(configured)?).await
+}
+
+/// Claude Code's model aliases; they always point to the latest model of each family.
+/// Other names (full model ids) can still be set as the default in the settings.
+pub fn models() -> Vec<ModelOption> {
+    [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
+        .into_iter()
+        .map(|(id, label)| ModelOption { id: id.into(), label: label.into() })
+        .collect()
 }
 
 impl AgentBackend for ClaudeBackend {

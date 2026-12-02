@@ -20,7 +20,7 @@ use super::{
 };
 use crate::attachments;
 use crate::error::AppResult;
-use crate::models::EventData;
+use crate::models::{EventData, ModelOption};
 
 const LABEL: &str = "OpenCode";
 /// Name under which OpenCode exposes our MCP tool to the model.
@@ -88,6 +88,20 @@ fn find(configured: Option<&Path>) -> AppResult<PathBuf> {
 /// Runs `opencode --version` to check the setup.
 pub async fn check(configured: Option<&Path>) -> AppResult<String> {
     process::version(&find(configured)?).await.map(|v| format!("OpenCode {v}"))
+}
+
+/// Runs `opencode models`: one `provider/model` per line, for the providers the user set up.
+pub async fn models(configured: Option<&Path>) -> AppResult<Vec<ModelOption>> {
+    let text = process::output(&find(configured)?, &["models"], std::time::Duration::from_secs(30)).await?;
+    Ok(parse_models(&text))
+}
+
+fn parse_models(text: &str) -> Vec<ModelOption> {
+    let mut ids: Vec<&str> =
+        text.lines().map(str::trim).filter(|l| l.contains('/') && !l.contains(char::is_whitespace)).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.into_iter().map(|id| ModelOption { id: id.into(), label: id.into() }).collect()
 }
 
 impl AgentBackend for OpenCodeBackend {
@@ -317,6 +331,14 @@ mod tests {
         assert_eq!((input_tokens, output_tokens), (177, 18));
         assert!((cost_usd - 0.012).abs() < 1e-9);
         assert_eq!(text.as_deref(), Some("Waiting for your answer."));
+    }
+
+    #[test]
+    fn model_list_skips_noise() {
+        let text =
+            "opencode/big-pickle\r\nanthropic/claude-sonnet-4-5\n\nINFO some log line\nopencode/big-pickle\n";
+        let ids: Vec<_> = parse_models(text).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["anthropic/claude-sonnet-4-5", "opencode/big-pickle"]);
     }
 
     #[test]
