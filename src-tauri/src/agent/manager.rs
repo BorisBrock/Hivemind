@@ -861,7 +861,10 @@ mod tests {
         });
         let ticket = e.manager.cancel(t).await.unwrap();
         backend_side.await.unwrap();
-        assert_eq!((ticket.status, ticket.agent_session_id.as_deref()), (TicketStatus::Planning, Some("s-1")));
+        assert_eq!(
+            (ticket.status, ticket.agent_session_id.as_deref()),
+            (TicketStatus::Planning, Some("s-1"))
+        );
         assert_eq!(e.status(next).await, TicketStatus::InProgress);
 
         // The cancelled run ending later must not move the ticket.
