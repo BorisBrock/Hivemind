@@ -87,7 +87,8 @@ pub enum TicketStatus {
 impl TicketStatus {
     /// Moves the user may make on the board. Everything else goes through the agent manager
     /// (sending a Done ticket straight to Ready needs a comment, so it is not a plain move).
-    /// Done → Planning keeps the agent session, so feedback can be written there at leisure.
+    /// Done → Planning keeps the agent session, so feedback can be written there at leisure
+    /// (as does cancelling an active ticket).
     pub fn user_can_move_to(self, to: TicketStatus) -> bool {
         use TicketStatus::*;
         self == to || matches!((self, to), (Planning, Ready) | (Ready, Planning) | (Done, Planning))

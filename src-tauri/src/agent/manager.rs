@@ -151,12 +151,13 @@ impl AgentManager {
                 let _ = ack_rx.await;
             }
         }
-        let ticket = repo::reset_to_planning(&self.db, ticket_id).await?;
-        self.record(
-            ticket_id,
-            EventData::System { message: "Cancelled. The next run starts a new session.".into() },
-        )
-        .await?;
+        let ticket = repo::cancel_to_planning(&self.db, ticket_id).await?;
+        let message = if ticket.agent_session_id.is_some() {
+            "Cancelled. Write feedback and send the ticket to Ready to continue the session."
+        } else {
+            "Cancelled. The next run starts a new session."
+        };
+        self.record(ticket_id, EventData::System { message: message.into() }).await?;
         self.notifier.ticket_changed(&ticket);
         self.kick().await?;
         Ok(ticket)
@@ -843,6 +844,15 @@ mod tests {
         let p = e.project().await;
         let t = e.ready(p, "task").await;
         let next = e.ready(p, "next").await;
+        let tx = e.fake.runs.lock().unwrap()[0].events.clone();
+        tx.send(AgentEvent::Session("s-1".into())).await.unwrap();
+        drop(tx);
+        for _ in 0..200 {
+            if repo::get_ticket(&e.db, t).await.unwrap().agent_session_id.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
 
         let cancel_rx = e.fake.runs.lock().unwrap()[0].cancel.take().unwrap();
         let backend_side = tokio::spawn(async move {
@@ -851,13 +861,22 @@ mod tests {
         });
         let ticket = e.manager.cancel(t).await.unwrap();
         backend_side.await.unwrap();
-        assert_eq!((ticket.status, ticket.agent_session_id), (TicketStatus::Planning, None));
+        assert_eq!((ticket.status, ticket.agent_session_id.as_deref()), (TicketStatus::Planning, Some("s-1")));
         assert_eq!(e.status(next).await, TicketStatus::InProgress);
 
         // The cancelled run ending later must not move the ticket.
         e.fake.finish(0, vec![text("late")]).await;
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert_eq!(e.status(t).await, TicketStatus::Planning);
+
+        // Feedback continues the cancelled session once the project is free.
+        let patch = crate::models::TicketPatch { feedback: Some("go on".into()), ..Default::default() };
+        repo::update_ticket(&e.db, t, patch).await.unwrap();
+        repo::move_ticket(&e.db, t, TicketStatus::Ready, None).await.unwrap();
+        e.fake.finish(1, vec![text("next done")]).await;
+        e.wait_for(t, TicketStatus::InProgress).await;
+        let last = e.fake.requests().pop().unwrap();
+        assert_eq!((last.prompt.as_str(), last.resume.as_deref()), ("go on", Some("s-1")));
     }
 
     #[tokio::test]

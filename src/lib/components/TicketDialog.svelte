@@ -64,7 +64,7 @@
   });
   const effectiveTitle = $derived(title.trim() || fallbackTitle);
 
-  /** A Done ticket sent back to Planning: it keeps its session; the user writes feedback. */
+  /** A Done or cancelled ticket back in Planning: it keeps its session; the user writes feedback. */
   const followUp = $derived(ticket?.status === "planning" && !!ticket.agentSessionId && !trashed);
   const editable = $derived(
     dialog.mode === "create" || (ticket?.status === "planning" && !trashed && !followUp),
@@ -213,7 +213,7 @@
     if (!ticket) return;
     const confirmed = await confirm({
       title: "Cancel agent",
-      message: `Stop the agent working on "${ticket.title}"? The ticket goes back to Planning; changes the agent already made to files stay.`,
+      message: `Stop the agent working on "${ticket.title}"? The ticket goes back to Planning with its transcript and session: write feedback there to continue. Changes the agent already made to files stay.`,
       okLabel: "Stop agent",
       cancelLabel: "Keep running",
       kind: "question",

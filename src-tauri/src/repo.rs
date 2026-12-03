@@ -387,8 +387,8 @@ pub async fn trash_ticket(db: &SqlitePool, id: i64) -> AppResult<Ticket> {
     get_ticket(db, id).await
 }
 
-/// Takes a ticket out of the trash and puts it at the bottom of Planning. Like after a cancel,
-/// its next run starts a new session; the transcript is kept.
+/// Takes a ticket out of the trash and puts it at the bottom of Planning. Its next run starts
+/// a new session; the transcript is kept.
 pub async fn restore_ticket(db: &SqlitePool, id: i64) -> AppResult<Ticket> {
     if get_ticket(db, id).await?.archived_at.is_none() {
         return Err(invalid("the ticket is not in the trash"));
@@ -546,11 +546,12 @@ pub async fn requeue(db: &SqlitePool, id: i64, prompt: &str) -> AppResult<Ticket
     get_ticket(db, id).await
 }
 
-/// Back to Planning after a cancel; the next run starts a fresh session.
-pub async fn reset_to_planning(db: &SqlitePool, id: i64) -> AppResult<Ticket> {
+/// Back to Planning after a cancel. Like a Done ticket sent back to Planning, it keeps its
+/// session: feedback written there continues it. A ticket whose run never got a session
+/// starts over with its prompt.
+pub async fn cancel_to_planning(db: &SqlitePool, id: i64) -> AppResult<Ticket> {
     sqlx::query(
-        "UPDATE tickets SET status = 'planning', agent_session_id = NULL, agent = NULL, pending_prompt = NULL,
-         position = ?, updated_at = ? WHERE id = ?",
+        "UPDATE tickets SET status = 'planning', pending_prompt = NULL, position = ?, updated_at = ? WHERE id = ?",
     )
     .bind(end_of_column(db, TicketStatus::Planning).await?)
     .bind(Utc::now())
@@ -931,8 +932,12 @@ mod tests {
         assert_eq!(plan.prompt, "also add tests");
         assert_eq!(plan.resume.as_deref(), Some("sess-1"));
 
-        let reset = reset_to_planning(&db, t.id).await.unwrap();
-        assert_eq!((reset.status, reset.agent_session_id), (TicketStatus::Planning, None));
+        let cancelled = cancel_to_planning(&db, t.id).await.unwrap();
+        assert_eq!(
+            (cancelled.status, cancelled.agent_session_id.as_deref()),
+            (TicketStatus::Planning, Some("sess-1")),
+            "a cancelled ticket keeps its session"
+        );
     }
 
     #[tokio::test]
