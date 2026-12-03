@@ -34,6 +34,13 @@ fi
 
 log() { echo "==> $*"; }
 
+# Releases tagged in quick succession may update the AUR out of order: never go back
+current="$(sed -n 's/^\s*pkgver = //p' "$AUR_DIR/.SRCINFO" 2>/dev/null || true)"
+if [[ -n "$current" ]] && (( $(vercmp "$current" "$VERSION") > 0 )); then
+    log "AUR package $PACKAGE is already at $current, newer than $VERSION"
+    exit 0
+fi
+
 # Keep downloads and build output out of the AUR clone
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
