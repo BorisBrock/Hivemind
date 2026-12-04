@@ -66,6 +66,12 @@ type your own.
 "What are you doing right now?" – send a message while the agent is still busy. Claude Code reads
 it at its next step; OpenCode gets it as its next turn.
 
+### 🗜️ Compact long sessions
+
+A ticket that goes back and forth many times carries its whole conversation along. *Compact
+session* (Claude Code) replaces it with a summary, so the next turn starts lean – the ticket stays
+where it was.
+
 ### 🖼️ Screenshots in, previews out
 
 Paste screenshots with `Ctrl+V` into a ticket or a reply; the agent receives them as images.

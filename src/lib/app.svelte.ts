@@ -381,6 +381,13 @@ class AppState {
     await this.run(() => commands.resumeAgents());
   }
 
+  /** Replaces the ticket's agent session with a summary, to free up its context. */
+  async compactTicket(id: number) {
+    const updated = await this.run(() => commands.compactTicket(id));
+    if (updated) this.replaceTicket(updated);
+    return updated;
+  }
+
   async cancelTicket(id: number) {
     const updated = await this.run(() => commands.cancelTicket(id));
     if (updated) this.replaceTicket(updated);
