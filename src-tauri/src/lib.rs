@@ -47,6 +47,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::list_ticket_events,
             commands::reply_to_ticket,
             commands::send_back_to_ready,
+            commands::compact_ticket,
             commands::cancel_ticket,
             commands::get_usage,
             commands::resume_agents,

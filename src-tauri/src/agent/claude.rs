@@ -223,6 +223,18 @@ impl StreamParser {
                     out.push(AgentEvent::Session(id.into()));
                 }
             }
+            ("system", "compact_boundary") => {
+                let meta = &v["compact_metadata"];
+                let tokens = |k: &str| meta[k].as_i64().map(thousands);
+                let how = if meta["trigger"] == "auto" { " automatically" } else { "" };
+                let size = match (tokens("pre_tokens"), tokens("post_tokens")) {
+                    (Some(pre), Some(post)) => format!(" ({pre} → {post} tokens)"),
+                    (Some(pre), None) => format!(" ({pre} tokens before)"),
+                    _ => String::new(),
+                };
+                let message = format!("Compacted the session{how}{size}.");
+                out.push(AgentEvent::Transcript(EventData::System { message }));
+            }
             ("system", "post_turn_summary") if v["status_category"] == "blocked" => {
                 let needs_action = v["needs_action"].as_str().filter(|s| !s.is_empty()).map(String::from);
                 out.push(AgentEvent::Blocked { needs_action });
@@ -336,6 +348,19 @@ impl StreamParser {
     }
 }
 
+/// `35876` → `35,876`.
+fn thousands(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}
+
 fn blocks(v: &Value) -> impl Iterator<Item = &Value> {
     v["message"]["content"].as_array().into_iter().flatten()
 }
@@ -437,6 +462,23 @@ mod tests {
                     output_tokens: 7,
                     duration_ms: 1500,
                 }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_compaction_is_noted_with_the_token_counts() {
+        let events = parse_all(&[
+            r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":35876,"post_tokens":10042}}"#,
+            r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":160000}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"This session is being continued from a previous conversation."}}"#,
+        ]);
+        let note = |m: &str| AgentEvent::Transcript(EventData::System { message: m.into() });
+        assert_eq!(
+            events,
+            vec![
+                note("Compacted the session (35,876 → 10,042 tokens)."),
+                note("Compacted the session automatically (160,000 tokens before)."),
             ]
         );
     }

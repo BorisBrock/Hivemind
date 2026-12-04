@@ -50,6 +50,8 @@ const CONTINUE_AFTER_LIMIT: &str = "The usage limit has reset. Continue where yo
 const UNKNOWN_RESET_WAIT: chrono::Duration = chrono::Duration::minutes(30);
 /// Slack after the reported reset, so the first run after it is not refused again.
 const RESET_MARGIN: chrono::Duration = chrono::Duration::minutes(1);
+/// Claude Code's command that replaces a session's conversation with a summary of it.
+const COMPACT: &str = "/compact";
 
 /// A running agent.
 struct Active {
@@ -58,6 +60,8 @@ struct Active {
     messages: Option<mpsc::UnboundedSender<String>>,
     /// Messages the agent gets as its next turn, once the current one ends.
     queued: Vec<String>,
+    /// Set while the agent only compacts its session: the status the ticket returns to.
+    restore: Option<TicketStatus>,
 }
 
 impl AgentManager {
@@ -125,6 +129,8 @@ impl AgentManager {
             if !sent {
                 active.queued.push(text.to_string());
             }
+            // The agent works on the message after compacting; its outcome decides the status.
+            active.restore = None;
         }
         self.record(ticket.id, EventData::UserPrompt { text: text.to_string() }).await?;
         Ok(ticket)
@@ -135,6 +141,29 @@ impl AgentManager {
         let ticket = repo::send_back_to_ready(&self.db, ticket_id, comment).await?;
         self.notifier.ticket_changed(&ticket);
         self.kick().await?;
+        repo::get_ticket(&self.db, ticket_id).await
+    }
+
+    /// Compacts the agent session of an idle ticket (a follow-up in Planning, Needs Input or
+    /// Done): the conversation so far is replaced by a summary, so later turns carry less
+    /// context. The ticket is In Progress meanwhile and then returns to where it was.
+    pub async fn compact(self: &Arc<Self>, ticket_id: i64) -> AppResult<Ticket> {
+        let ticket = repo::get_ticket(&self.db, ticket_id).await?;
+        let previous = ticket.status;
+        let idle = matches!(previous, TicketStatus::Planning | TicketStatus::NeedsInput | TicketStatus::Done);
+        if !idle || self.is_running(ticket_id) {
+            return Err(AppError::InvalidTransition { from: previous, to: TicketStatus::InProgress });
+        }
+        let Some(session) = ticket.agent_session_id.clone() else {
+            return Err(invalid("the ticket has no agent session to compact"));
+        };
+        if ticket.agent.as_deref().is_some_and(|a| a != "claude") {
+            return Err(invalid("only Claude Code sessions can be compacted"));
+        }
+        let cwd = repo::get_project(&self.db, ticket.project_id).await?.path;
+        let ticket = self.set_status(ticket_id, TicketStatus::InProgress).await?;
+        self.record(ticket_id, EventData::System { message: "Compacting the agent session…".into() }).await?;
+        self.launch(ticket, cwd.into(), COMPACT.into(), Some(session), Some(previous)).await?;
         repo::get_ticket(&self.db, ticket_id).await
     }
 
@@ -309,10 +338,11 @@ impl AgentManager {
                 .await?;
         }
         self.record(ticket.id, EventData::UserPrompt { text: prompt.clone() }).await?;
-        self.launch(ticket, cwd, prompt, resume).await
+        self.launch(ticket, cwd, prompt, resume, None).await
     }
 
-    /// Starts the agent itself; the prompt is already in the transcript.
+    /// Starts the agent itself; the prompt is already in the transcript. `restore` marks a
+    /// compaction: the status the ticket returns to afterwards.
     // Boxed like `kick`: a run that ends with queued messages launches the next one.
     fn launch(
         self: &Arc<Self>,
@@ -320,6 +350,7 @@ impl AgentManager {
         cwd: PathBuf,
         prompt: String,
         resume: Option<String>,
+        restore: Option<TicketStatus>,
     ) -> Pin<Box<dyn Future<Output = AppResult<()>> + Send + '_>> {
         Box::pin(async move {
             let settings = repo::get_settings(&self.db).await?;
@@ -331,13 +362,14 @@ impl AgentManager {
             let options = AgentOptions::for_ticket(&settings, &agent, &ticket);
             match self.backend.start(RunRequest { cwd, prompt, resume, options }) {
                 Ok(run) => {
-                    let active = Active { cancel: run.cancel, messages: run.messages, queued: vec![] };
+                    let active =
+                        Active { cancel: run.cancel, messages: run.messages, queued: vec![], restore };
                     self.runs.lock().unwrap().insert(ticket.id, active);
                     tokio::spawn(self.clone().follow(ticket.id, agent, run.events));
                 }
                 Err(e) => {
                     self.record(ticket.id, EventData::Error { message: e.to_string() }).await?;
-                    self.set_status(ticket.id, TicketStatus::Done).await?;
+                    self.set_status(ticket.id, restore.unwrap_or(TicketStatus::Done)).await?;
                 }
             }
             Ok(())
@@ -394,6 +426,9 @@ impl AgentManager {
         let Some(active) = self.runs.lock().unwrap().remove(&ticket_id) else {
             return Ok(()); // cancelled or shut down
         };
+        if let Some(status) = active.restore {
+            return self.end_compaction(ticket_id, agent, status, limited, rejected_until, exit_error).await;
+        }
         undelivered.extend(active.queued);
         if limited {
             return self.requeue_after_limit(ticket_id, agent, rejected_until, undelivered).await;
@@ -404,7 +439,7 @@ impl AgentManager {
                 let ticket = repo::get_ticket(&self.db, ticket_id).await?;
                 let cwd = repo::get_project(&self.db, ticket.project_id).await?.path;
                 let (prompt, resume) = continuation(&ticket, &undelivered.join("\n\n"));
-                return self.launch(ticket, cwd.into(), prompt, resume).await;
+                return self.launch(ticket, cwd.into(), prompt, resume, None).await;
             }
             let message = "The agent stopped before it could read your message. \
                            Send the ticket back to repeat it."
@@ -430,6 +465,31 @@ impl AgentManager {
         let ticket = self.set_status(ticket_id, status).await?;
         if status == TicketStatus::Done && !ticket.parallel {
             self.kick().await?; // the project is free for its next ticket
+        }
+        Ok(())
+    }
+
+    /// A compaction is over: the ticket returns to where it was, whether it worked or not.
+    async fn end_compaction(
+        self: &Arc<Self>,
+        ticket_id: i64,
+        agent: &str,
+        status: TicketStatus,
+        limited: bool,
+        reported_reset: Option<DateTime<Utc>>,
+        exit_error: Option<String>,
+    ) -> AppResult<()> {
+        if limited {
+            self.pause(agent, self.limit_resets(reported_reset).await?).await?;
+            let message = "Usage limit reached: the session was not compacted.".into();
+            self.record(ticket_id, EventData::System { message }).await?;
+        }
+        if let Some(message) = exit_error {
+            self.record(ticket_id, EventData::Error { message }).await?;
+        }
+        let ticket = self.set_status(ticket_id, status).await?;
+        if !ticket.parallel {
+            self.kick().await?; // the project is free again
         }
         Ok(())
     }
@@ -686,6 +746,46 @@ mod tests {
         assert_eq!(e.status(t).await, TicketStatus::InProgress);
         let last = e.fake.requests().pop().unwrap();
         assert_eq!((last.prompt.as_str(), last.resume.as_deref()), ("B", Some("s-1")));
+    }
+
+    #[tokio::test]
+    async fn compacting_a_session_returns_the_ticket_to_where_it_was() {
+        let e = env().await;
+        let p = e.project().await;
+        let t = e.ready(p, "task").await;
+        let question = EventData::Question { question: "A or B?".into(), options: vec![] };
+        e.fake.finish(0, vec![AgentEvent::Session("s-1".into()), AgentEvent::Transcript(question)]).await;
+        e.wait_for(t, TicketStatus::NeedsInput).await;
+
+        e.manager.compact(t).await.unwrap();
+        assert_eq!(e.status(t).await, TicketStatus::InProgress);
+        assert!(e.manager.compact(t).await.is_err(), "already compacting");
+        let last = e.fake.requests().pop().unwrap();
+        assert_eq!((last.prompt.as_str(), last.resume.as_deref()), (COMPACT, Some("s-1")));
+        e.fake.finish(1, vec![AgentEvent::Session("s-1".into())]).await;
+        e.wait_for(t, TicketStatus::NeedsInput).await;
+
+        // A message sent while compacting is a real turn: its outcome decides the status.
+        e.manager.reply(t, "B").await.unwrap();
+        e.fake.finish(2, vec![text("done")]).await;
+        e.wait_for(t, TicketStatus::Done).await;
+        e.manager.compact(t).await.unwrap();
+        e.manager.reply(t, "one more thing").await.unwrap();
+        let question = EventData::Question { question: "Which thing?".into(), options: vec![] };
+        e.fake.finish(3, vec![AgentEvent::Transcript(question)]).await;
+        e.wait_for(t, TicketStatus::NeedsInput).await;
+    }
+
+    #[tokio::test]
+    async fn only_tickets_with_a_session_can_be_compacted() {
+        let e = env().await;
+        let p = e.project().await;
+        let t = e.ready(p, "task").await;
+        assert!(e.manager.compact(t).await.is_err(), "still running");
+        e.fake.finish(0, vec![text("done")]).await;
+        e.wait_for(t, TicketStatus::Done).await;
+        assert!(e.manager.compact(t).await.is_err(), "no session");
+        assert_eq!(e.status(t).await, TicketStatus::Done);
     }
 
     #[tokio::test]

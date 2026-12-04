@@ -135,6 +135,13 @@ pub async fn send_back_to_ready(agents: Agents<'_>, id: i64, comment: String) ->
     agents.send_back(id, &comment).await
 }
 
+/// Replaces the agent session of an idle ticket with a summary, to free up its context.
+#[tauri::command]
+#[specta::specta]
+pub async fn compact_ticket(agents: Agents<'_>, id: i64) -> AppResult<Ticket> {
+    agents.compact(id).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn cancel_ticket(agents: Agents<'_>, id: i64) -> AppResult<Ticket> {
