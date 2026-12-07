@@ -61,6 +61,11 @@ jobs:
     if: ${{ !startsWith(github.ref_name, 'v0.') && !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     container: archlinux:base-devel
+    # One update per AUR package at a time: a run that clones the AUR repo while another one
+    # is still building would have its push rejected. Queued, never cancelled mid-update.
+    concurrency:
+      group: aur-${{ matrix.package }}
+      cancel-in-progress: false
     strategy:
       # One package failing shouldn't keep the other from updating
       fail-fast: false

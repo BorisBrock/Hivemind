@@ -86,10 +86,12 @@ pub enum TicketStatus {
 
 impl TicketStatus {
     /// Moves the user may make on the board. Everything else goes through the agent manager
-    /// (sending a Done ticket back needs a comment, so it is not a plain move).
+    /// (sending a Done ticket straight to Ready needs a comment, so it is not a plain move).
+    /// Done → Planning keeps the agent session, so feedback can be written there at leisure
+    /// (as does cancelling an active ticket).
     pub fn user_can_move_to(self, to: TicketStatus) -> bool {
         use TicketStatus::*;
-        self == to || matches!((self, to), (Planning, Ready) | (Ready, Planning))
+        self == to || matches!((self, to), (Planning, Ready) | (Ready, Planning) | (Done, Planning))
     }
 
     /// The agent is running or waiting for the user.
@@ -118,6 +120,27 @@ pub struct Ticket {
     pub updated_at: DateTime<Utc>,
     /// When the ticket was closed and moved to the trash; `None` while it is on the board.
     pub archived_at: Option<DateTime<Utc>>,
+    /// Model picked for this ticket and the agent it was picked for. Only used when that agent
+    /// runs the ticket; otherwise (and when `None`) the agent's default from the settings applies.
+    pub model: Option<String>,
+    pub model_agent: Option<String>,
+}
+
+/// A model for one agent, e.g. `opus` for `claude` or `opencode/big-pickle` for `opencode`.
+#[derive(Debug, Clone, PartialEq, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelChoice {
+    pub agent: String,
+    pub model: String,
+}
+
+/// An entry of the model picker.
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    /// Passed to the agent's `--model`.
+    pub id: String,
+    pub label: String,
 }
 
 /// One entry of a ticket's transcript.
@@ -187,6 +210,9 @@ pub struct NewTicket {
     pub body: String,
     #[serde(default)]
     pub parallel: bool,
+    /// `None` runs the agent's default model.
+    #[serde(default)]
+    pub model: Option<ModelChoice>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, specta::Type)]
@@ -195,6 +221,14 @@ pub struct TicketPatch {
     pub title: Option<String>,
     pub body: Option<String>,
     pub parallel: Option<bool>,
+    /// `Some(None)` goes back to the agent's default model. Can change at any time; a running
+    /// agent picks it up with its next turn.
+    #[serde(default, deserialize_with = "double_option")]
+    #[specta(optional, type = Option<ModelChoice>)]
+    pub model: Option<Option<ModelChoice>>,
+    /// Feedback for the agent of a ticket sent back from Done to Planning; it becomes the next
+    /// prompt of the same session. Only in Planning, only with a session; empty clears it.
+    pub feedback: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, specta::Type)]
@@ -251,6 +285,9 @@ pub struct UsageLimits {
     pub seven_day: Option<UsageWindow>,
     /// When Claude last reported these numbers.
     pub reported_at: Option<DateTime<Utc>>,
+    /// Set when Claude reported the limit as reached: when it lifts again.
+    #[serde(default)]
+    pub rejected_until: Option<DateTime<Utc>>,
 }
 
 /// What the status bar shows.
@@ -262,6 +299,8 @@ pub struct Usage {
     pub week_input_tokens: i64,
     pub week_output_tokens: i64,
     pub week_cost_usd: f64,
+    /// An agent hit its usage limit: Ready tickets wait until then and start by themselves.
+    pub paused_until: Option<DateTime<Utc>>,
 }
 
 /// How to run an agent, taken from the settings at the start of each run.
@@ -281,5 +320,17 @@ impl AgentOptions {
             _ => (&s.claude_path, &s.claude_model),
         };
         Self { agent: agent.into(), binary: set(path).map(Into::into), model: set(model) }
+    }
+
+    /// Options for running `ticket` with `agent`: the ticket's own model wins over the default
+    /// if it was picked for that agent.
+    pub fn for_ticket(s: &Settings, agent: &str, ticket: &Ticket) -> Self {
+        let mut options = Self::for_agent(s, agent);
+        if ticket.model_agent.as_deref() == Some(agent)
+            && let Some(model) = ticket.model.as_deref().map(str::trim).filter(|m| !m.is_empty())
+        {
+            options.model = Some(model.into());
+        }
+        options
     }
 }

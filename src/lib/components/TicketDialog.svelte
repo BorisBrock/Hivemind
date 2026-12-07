@@ -9,6 +9,7 @@
   import Markdown from "./Markdown.svelte";
   import MarkdownEditor from "./MarkdownEditor.svelte";
   import Modal from "./Modal.svelte";
+  import ModelPicker from "./ModelPicker.svelte";
   import Transcript from "./Transcript.svelte";
 
   let { dialog }: { dialog: TicketDialogState } = $props();
@@ -36,6 +37,13 @@
   let body = $state(initial.ticket?.body ?? "");
   let parallel = $state(initial.ticket?.parallel ?? false);
 
+  /** The agent that will run the ticket: a session continues with its own agent. */
+  const agent = $derived(ticket?.agentSessionId && ticket.agent ? ticket.agent : app.settings.agent);
+  /** The ticket's model, if it was picked for the agent that will run it. */
+  const savedModel = $derived(ticket?.modelAgent === agent ? (ticket?.model ?? null) : null);
+  /** Model draft while the prompt is editable; otherwise a pick is saved right away. */
+  let model = $state<string | null>(untrack(() => savedModel));
+
   /** Title used when the title field is left empty: the body's first line, minus Markdown. */
   const fallbackTitle = $derived.by(() => {
     const line = body
@@ -56,14 +64,34 @@
   });
   const effectiveTitle = $derived(title.trim() || fallbackTitle);
 
-  const editable = $derived(dialog.mode === "create" || (ticket?.status === "planning" && !trashed));
+  /** A Done or cancelled ticket back in Planning: it keeps its session; the user writes feedback. */
+  const followUp = $derived(ticket?.status === "planning" && !!ticket.agentSessionId && !trashed);
+  const editable = $derived(
+    dialog.mode === "create" || (ticket?.status === "planning" && !trashed && !followUp),
+  );
+  /** Feedback draft for a follow-up; it becomes the next prompt of the same session. */
+  let feedback = $state(untrack(() => initial.ticket?.pendingPrompt ?? ""));
+  const feedbackDirty = $derived(followUp && feedback.trim() !== (ticket?.pendingPrompt ?? ""));
   const project = $derived(projectId !== undefined ? app.projectsById.get(projectId) : undefined);
   const statusLabel = $derived(
     trashed ? "In the trash" : COLUMNS.find((c) => c.status === ticket?.status)?.label,
   );
   const dirty = $derived(
-    !!ticket && (title !== ticket.title || body !== ticket.body || parallel !== ticket.parallel),
+    !!ticket &&
+      (title !== ticket.title ||
+        body !== ticket.body ||
+        parallel !== ticket.parallel ||
+        model !== savedModel),
   );
+  const modelChoice = $derived(model ? { agent, model } : null);
+
+  async function pickModel(picked: string | null) {
+    model = picked;
+    if (ticket && !editable) {
+      const saved = await app.updateTicket(ticket.id, { model: modelChoice });
+      if (!saved) model = savedModel;
+    }
+  }
 
   const transcript = $derived(ticket ? app.transcripts[ticket.id] : undefined);
   $effect(() => {
@@ -82,9 +110,58 @@
 
   const close = () => (app.ticketDialog = null);
 
+  // Height of the message / feedback box, adjustable with the splitter above it. A per-machine
+  // layout preference, so it lives in localStorage (like the sidebar width).
+  const INPUT_KEY = "ticketInputHeight";
+  const INPUT_DEFAULT = 96;
+  const INPUT_MIN = 64;
+  /** Space the transcript above keeps at least, so the box can't swallow it entirely. */
+  const ABOVE_MIN = 120;
+  let content = $state<HTMLElement>();
+  let inputHeight = $state(Number(localStorage.getItem(INPUT_KEY)) || INPUT_DEFAULT);
+  let resizing = $state(false);
+  let dragStart = { y: 0, height: 0 };
+
+  /** The tallest the box may get: everything else in the dialog keeps its size. */
+  function maxInputHeight() {
+    const box = content?.querySelector<HTMLElement>("[data-resizable-input]");
+    const above = content?.querySelector<HTMLElement>("[data-above-input]");
+    if (!box || !above) return Infinity;
+    return Math.max(INPUT_MIN, box.offsetHeight + above.offsetHeight - ABOVE_MIN);
+  }
+
+  function setInputHeight(h: number) {
+    inputHeight = Math.round(Math.max(INPUT_MIN, Math.min(maxInputHeight(), h)));
+    localStorage.setItem(INPUT_KEY, String(inputHeight));
+  }
+
+  function onSplitterDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragStart = { y: e.clientY, height: inputHeight };
+    resizing = true;
+  }
+
+  function onSplitterMove(e: PointerEvent) {
+    if (resizing) setInputHeight(dragStart.height + dragStart.y - e.clientY);
+  }
+
+  function onSplitterKey(e: KeyboardEvent) {
+    const step = e.shiftKey ? 64 : 16;
+    if (e.key === "ArrowUp") setInputHeight(inputHeight + step);
+    else if (e.key === "ArrowDown") setInputHeight(inputHeight - step);
+    else if (e.key === "Home") setInputHeight(INPUT_MIN);
+    else if (e.key === "End") setInputHeight(Infinity);
+    else return;
+    e.preventDefault();
+  }
+
   /** Anything typed that would be lost by closing without saving. */
   const unsaved = $derived(
-    (dialog.mode === "create" ? !!(title.trim() || body.trim()) : editable && dirty) || !!message.trim(),
+    (dialog.mode === "create" ? !!(title.trim() || body.trim()) : editable && dirty) ||
+      feedbackDirty ||
+      !!message.trim(),
   );
 
   /** Asks before discarding unsaved input; true if it's fine to close. */
@@ -136,7 +213,7 @@
     if (!ticket) return;
     const confirmed = await confirm({
       title: "Cancel agent",
-      message: `Stop the agent working on "${ticket.title}"? The ticket goes back to Planning; changes the agent already made to files stay.`,
+      message: `Stop the agent working on "${ticket.title}"? The ticket goes back to Planning with its transcript and session: write feedback there to continue. Changes the agent already made to files stay.`,
       okLabel: "Stop agent",
       cancelLabel: "Keep running",
       kind: "question",
@@ -150,10 +227,18 @@
     let saved;
     if (dialog.mode === "create") {
       if (projectId === undefined) return;
-      saved = await app.createTicket({ projectId, title: effectiveTitle, body, parallel });
+      saved = await app.createTicket({
+        projectId,
+        title: effectiveTitle,
+        body,
+        parallel,
+        model: modelChoice,
+      });
       if (saved) app.lastTicketProjectId = projectId;
     } else if (ticket) {
-      saved = dirty ? await app.updateTicket(ticket.id, { title: effectiveTitle, body, parallel }) : ticket;
+      saved = dirty
+        ? await app.updateTicket(ticket.id, { title: effectiveTitle, body, parallel, model: modelChoice })
+        : ticket;
     }
     if (!saved) return;
     if (sendToReady && !(await app.moveTicket(saved.id, "ready"))) return;
@@ -178,6 +263,34 @@
     if (ticket && (await app.moveTicket(ticket.id, to))) close();
   }
 
+  /** Done → Planning; a comment typed so far is kept as the feedback draft. */
+  async function backToPlanning() {
+    if (!ticket || !(await app.moveTicket(ticket.id, "planning"))) return;
+    if (message.trim() && !(await app.updateTicket(ticket.id, { feedback: message }))) return;
+    message = "";
+    close();
+  }
+
+  /** Saves the feedback of a follow-up; optionally sends it to Ready afterwards. */
+  async function saveFeedback(sendToReady: boolean) {
+    if (!ticket) return;
+    if (feedbackDirty && !(await app.updateTicket(ticket.id, { feedback }))) return;
+    if (sendToReady && !(await app.moveTicket(ticket.id, "ready"))) return;
+    close();
+  }
+
+  /** Ctrl+S saves the feedback, Ctrl+Enter saves it and sends the ticket to Ready. */
+  function feedbackShortcut(e: KeyboardEvent) {
+    if (!(e.ctrlKey || e.metaKey)) return;
+    if (e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      if (feedbackDirty) saveFeedback(false);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (feedback.trim()) saveFeedback(true);
+    }
+  }
+
   /** Deleting or closing moves the ticket to the trash, so only unsaved input is worth asking about. */
   async function trash() {
     if (ticket && (await confirmDiscard()) && (await app.trashTicket(ticket.id))) close();
@@ -195,6 +308,10 @@
   }
 </script>
 
+{#snippet modelPicker()}
+  <ModelPicker {agent} value={editable ? model : savedModel} onchange={pickModel} />
+{/snippet}
+
 {#snippet parallelToggle()}
   <label
     class="flex cursor-pointer items-center gap-2 text-sm text-muted select-none hover:text-fg"
@@ -203,6 +320,34 @@
     <input type="checkbox" class="accent-accent" bind:checked={parallel} />
     Process in parallel
   </label>
+{/snippet}
+
+{#snippet inputSplitter()}
+  <!-- Sits in the gap above the input box: drag it up to make the box taller. -->
+  <!-- A focusable separator with a value is an interactive widget per WAI-ARIA. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+  <div
+    role="separator"
+    aria-orientation="horizontal"
+    aria-label="Resize input box"
+    aria-valuenow={inputHeight}
+    tabindex="0"
+    title="Drag to resize, double-click to reset"
+    class="group relative -my-3 flex h-2 shrink-0 cursor-row-resize items-center justify-center outline-none"
+    onpointerdown={onSplitterDown}
+    onpointermove={onSplitterMove}
+    onpointerup={() => (resizing = false)}
+    onpointercancel={() => (resizing = false)}
+    ondblclick={() => setInputHeight(INPUT_DEFAULT)}
+    onkeydown={onSplitterKey}
+  >
+    <div
+      class={[
+        "h-1 w-12 rounded-full transition-colors",
+        resizing ? "bg-accent" : "bg-line group-hover:bg-accent/60 group-focus-visible:bg-accent/80",
+      ]}
+    ></div>
+  </div>
 {/snippet}
 
 <Modal
@@ -214,7 +359,10 @@
 >
   <!-- Capture phase, so the editor doesn't take Ctrl+Enter for itself. -->
   <div
+    bind:this={content}
     class="flex h-full flex-col gap-4"
+    class:select-none={resizing}
+    class:cursor-row-resize={resizing}
     style:--project={projectColor(project?.colorIndex ?? 9)}
     onkeydowncapture={editorShortcut}
     role="presentation"
@@ -271,7 +419,7 @@
       <ImageStrip text={body} />
     {:else if ticket}
       {#if transcript?.length}
-        <div class="min-h-0 flex-1">
+        <div class="min-h-0 flex-1" data-above-input>
           <Transcript
             events={transcript}
             cwd={app.projects.find((p) => p.id === ticket.projectId)?.path}
@@ -280,7 +428,7 @@
           />
         </div>
       {:else}
-        <section class="min-h-0 flex-1 overflow-y-auto">
+        <section class="min-h-0 flex-1 overflow-y-auto" data-above-input>
           <h3 class="mb-2 text-xs font-semibold tracking-wider text-muted uppercase">Prompt</h3>
           <div class="message-block rounded-lg border border-line bg-raised p-4">
             <Markdown source={ticket.body} />
@@ -297,8 +445,11 @@
       {/if}
 
       {#if canMessage}
+        {@render inputSplitter()}
         <textarea
-          class="h-24 w-full shrink-0 resize-none rounded-lg border border-line bg-raised p-3 outline-none focus:border-(--project)"
+          data-resizable-input
+          style:height="{inputHeight}px"
+          class="w-full shrink-0 resize-none rounded-lg border border-line bg-raised p-3 outline-none focus:border-(--project)"
           bind:value={message}
           spellcheck={false}
           placeholder={ticket.status === "needs_input"
@@ -311,6 +462,25 @@
           onkeydown={(e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && send()}
           onpaste={pasteIntoMessage}></textarea>
         <ImageStrip text={message} />
+      {:else if followUp}
+        {@render inputSplitter()}
+        <textarea
+          data-resizable-input
+          style:height="{inputHeight}px"
+          class="w-full shrink-0 resize-none rounded-lg border border-line bg-raised p-3 outline-none focus:border-(--project)"
+          bind:value={feedback}
+          spellcheck={false}
+          placeholder="Feedback for the agent; it continues in the same session once the ticket is Ready… (Ctrl+S to save, Ctrl+Enter to send to Ready)"
+          aria-label="Feedback"
+          onkeydown={feedbackShortcut}
+          onpaste={(e) => {
+            const input = e.currentTarget;
+            const { selectionStart, selectionEnd } = input;
+            pastedImages(e)?.then((text) => {
+              if (text) feedback = feedback.slice(0, selectionStart) + text + feedback.slice(selectionEnd);
+            });
+          }}></textarea>
+        <ImageStrip text={feedback} />
       {/if}
     {/if}
 
@@ -321,6 +491,7 @@
 
   {#snippet footer()}
     {#if dialog.mode === "create"}
+      {@render modelPicker()}
       {@render parallelToggle()}
       <button class="ml-auto rounded-md px-3 py-1.5 hover:bg-raised" onclick={cancelCreate}>Cancel</button>
       <button
@@ -348,6 +519,31 @@
       >
         Restore
       </button>
+    {:else if followUp}
+      <button
+        class="rounded-md px-3 py-1.5 text-danger hover:bg-raised"
+        title="Moves the ticket to the trash"
+        onclick={trash}
+      >
+        Delete
+      </button>
+      {@render modelPicker()}
+      <button
+        class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised disabled:opacity-50"
+        disabled={!feedbackDirty}
+        title="Ctrl+S"
+        onclick={() => saveFeedback(false)}
+      >
+        Save
+      </button>
+      <button
+        class="rounded-md bg-accent px-4 py-1.5 font-medium text-bg disabled:opacity-50"
+        disabled={!feedback.trim()}
+        title={feedback.trim() ? "Ctrl+Enter" : "Write feedback for the agent first"}
+        onclick={() => saveFeedback(true)}
+      >
+        Send to Ready
+      </button>
     {:else if ticket?.status === "planning"}
       <button
         class="rounded-md px-3 py-1.5 text-danger hover:bg-raised"
@@ -356,6 +552,7 @@
       >
         Delete
       </button>
+      {@render modelPicker()}
       {@render parallelToggle()}
       <button
         class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised disabled:opacity-50"
@@ -380,6 +577,7 @@
       >
         Delete
       </button>
+      {@render modelPicker()}
       <button
         class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised"
         onclick={() => move("planning")}
@@ -387,8 +585,16 @@
         Back to Planning
       </button>
     {:else if ticket?.status === "done"}
+      {@render modelPicker()}
       <button
-        class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised disabled:opacity-50"
+        class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised"
+        title="Keeps the session; write your feedback there and send it to Ready when it's done"
+        onclick={backToPlanning}
+      >
+        Back to Planning
+      </button>
+      <button
+        class="rounded-md border border-line px-3 py-1.5 hover:bg-raised disabled:opacity-50"
         disabled={!message.trim() || sending}
         title="Write a comment for the agent first"
         onclick={() => send()}
@@ -405,6 +611,7 @@
     {:else if ticket?.status === "needs_input"}
       <button class="rounded-md px-3 py-1.5 text-danger hover:bg-raised" onclick={cancel}>Cancel agent</button
       >
+      {@render modelPicker()}
       <button
         class="ml-auto rounded-md bg-accent px-4 py-1.5 font-medium text-bg disabled:opacity-50"
         disabled={!message.trim() || sending}
@@ -415,6 +622,7 @@
     {:else if ticket?.status === "in_progress"}
       <button class="rounded-md px-3 py-1.5 text-danger hover:bg-raised" onclick={cancel}>Cancel agent</button
       >
+      {@render modelPicker()}
       <button
         class="ml-auto rounded-md bg-accent px-4 py-1.5 font-medium text-bg disabled:opacity-50"
         disabled={!message.trim() || sending}

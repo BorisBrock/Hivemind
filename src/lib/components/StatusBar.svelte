@@ -1,12 +1,25 @@
 <script lang="ts">
   import { app } from "$lib/app.svelte";
+  import type { UsageWindow } from "$lib/bindings";
   import Icon from "./Icon.svelte";
 
+  // Usage is only reported while an agent runs; a window whose reset has passed is empty again.
+  let now = $state(Date.now());
+  $effect(() => {
+    const timer = setInterval(() => (now = Date.now()), 30_000);
+    return () => clearInterval(timer);
+  });
+  const current = (w?: UsageWindow | null) =>
+    w && w.resetsAt && Date.parse(w.resetsAt) <= now ? { ...w, utilization: 0 } : w;
+
   const limits = $derived(app.usage?.limits);
+  const pausedUntil = $derived(
+    app.usage?.pausedUntil && Date.parse(app.usage.pausedUntil) > now ? app.usage.pausedUntil : null,
+  );
   const windows = $derived(
     [
-      { label: "Session", hint: "Claude's 5-hour usage window", window: limits?.fiveHour },
-      { label: "Week", hint: "Claude's 7-day usage window", window: limits?.sevenDay },
+      { label: "Session", hint: "Claude's 5-hour usage window", window: current(limits?.fiveHour) },
+      { label: "Week", hint: "Claude's 7-day usage window", window: current(limits?.sevenDay) },
     ].filter((w) => w.window),
   );
 
@@ -42,6 +55,22 @@
       {pct}%
     </span>
   {/each}
+
+  {#if pausedUntil}
+    <span
+      class="flex items-center gap-1.5 text-danger"
+      title="An agent hit its usage limit. Ready tickets wait and start by themselves when it resets."
+    >
+      Limit reached · resumes {time(pausedUntil)}
+      <button
+        class="rounded px-1.5 py-0.5 text-muted hover:bg-raised hover:text-fg"
+        title="Start Ready tickets now, e.g. after the limit was raised"
+        onclick={() => app.resumeAgents()}
+      >
+        Resume now
+      </button>
+    </span>
+  {/if}
 
   {#if app.usage}
     <span title="Summed over all agent turns of the last 7 days">

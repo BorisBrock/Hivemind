@@ -129,23 +129,31 @@ pub fn find_binary(
     })
 }
 
-/// Runs `<binary> --version`; returns the first output line plus the path.
-pub async fn version(binary: &Path) -> AppResult<String> {
+/// Runs `<binary> <args>` (no console window) and returns its stdout. On failure the error
+/// carries the first line of stderr.
+pub async fn output(binary: &Path, args: &[&str], timeout: Duration) -> AppResult<String> {
     let mut cmd = base_command(binary);
-    cmd.arg("--version");
+    cmd.args(args).stdin(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = tokio::time::timeout(Duration::from_secs(15), cmd.output())
+    let call = format!("{} {}", binary.display(), args.join(" "));
+    let out = tokio::time::timeout(timeout, cmd.output())
         .await
-        .map_err(|_| AppError::Invalid { message: format!("{} --version did not answer", binary.display()) })?
+        .map_err(|_| AppError::Invalid { message: format!("{call} did not answer") })?
         .map_err(|e| AppError::Invalid { message: format!("could not run {}: {e}", binary.display()) })?;
-    let text = String::from_utf8_lossy(if out.status.success() { &out.stdout } else { &out.stderr });
-    let line = text.lines().next().unwrap_or_default().trim().to_string();
     if out.status.success() {
-        Ok(format!("{line} ({})", binary.display()))
-    } else {
-        Err(AppError::Invalid { message: format!("{} failed: {line}", binary.display()) })
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let line = stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
+    Err(AppError::Invalid { message: format!("{call} failed: {line}") })
+}
+
+/// Runs `<binary> --version`; returns the first output line plus the path.
+pub async fn version(binary: &Path) -> AppResult<String> {
+    let text = output(binary, &["--version"], Duration::from_secs(15)).await?;
+    let line = text.lines().next().unwrap_or_default().trim().to_string();
+    Ok(format!("{line} ({})", binary.display()))
 }
 
 /// Keeps the last lines of an agent's stderr for error messages.

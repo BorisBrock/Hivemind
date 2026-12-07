@@ -142,6 +142,19 @@ pub async fn check(configured: Option<&Path>) -> AppResult<String> {
     process::version(&find(configured)?).await
 }
 
+/// Model aliases the user can pick for Vibe tickets. Vibe has no CLI to list the configured
+/// models, so like Claude Code we offer the well-known aliases; `--model` accepts any alias.
+pub fn models() -> Vec<crate::models::ModelOption> {
+    [
+        ("mistral-large-4", "Mistral Large 4"),
+        ("mistral-medium-3.5", "Mistral Medium 3.5"),
+        ("devstral", "Devstral"),
+    ]
+    .into_iter()
+    .map(|(id, label)| crate::models::ModelOption { id: id.into(), label: label.into() })
+    .collect()
+}
+
 impl AgentBackend for VibeBackend {
     fn start(&self, request: RunRequest) -> AppResult<Run> {
         let (cmd, run_dir) = self.command(&request)?;

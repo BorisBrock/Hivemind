@@ -52,7 +52,8 @@ in the sidebar, search all tickets with `/`, and restore closed tickets from the
 
 Hivemind runs [Claude Code](https://claude.com/claude-code), [OpenCode](https://opencode.ai) or
 [Mistral Vibe](https://mistral.ai/vibe) headless and shows their work as a readable transcript:
-messages, tool calls, files touched, results. Pick the agent and model in Settings.
+messages, tool calls, files touched, results. Pick the agent and its default model in Settings;
+the model picker at the bottom of a ticket overrides the model for that ticket.
 
 ### 🙋 Questions with one-click answers
 

@@ -1,6 +1,8 @@
 //! Persistence for projects, tickets and settings.
 
-use chrono::Utc;
+use std::collections::HashMap;
+
+use chrono::{DateTime, Utc};
 use sqlx::SqlitePool;
 
 use crate::error::{AppError, AppResult, invalid};
@@ -225,15 +227,19 @@ pub async fn get_ticket(db: &SqlitePool, id: i64) -> AppResult<Ticket> {
 pub async fn create_ticket(db: &SqlitePool, new: NewTicket) -> AppResult<Ticket> {
     get_project(db, new.project_id).await?;
     let title = non_empty(&new.title, "title")?;
+    let model = new.model.as_ref().filter(|m| !m.model.trim().is_empty());
     let now = Utc::now();
     let id = sqlx::query(
-        "INSERT INTO tickets (project_id, title, body, parallel, status, position, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO tickets (project_id, title, body, parallel, model, model_agent, status, position,
+           created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(new.project_id)
     .bind(title)
     .bind(&new.body)
     .bind(new.parallel)
+    .bind(model.map(|m| &m.model))
+    .bind(model.map(|m| &m.agent))
     .bind(TicketStatus::Planning)
     .bind(end_of_column(db, TicketStatus::Planning).await?)
     .bind(now)
@@ -244,7 +250,8 @@ pub async fn create_ticket(db: &SqlitePool, new: NewTicket) -> AppResult<Ticket>
     get_ticket(db, id).await
 }
 
-/// The title can always change; the body (the agent's prompt) and `parallel` only in Planning.
+/// The title and the model can always change; the body (the agent's prompt), `parallel` and
+/// the feedback only in Planning.
 pub async fn update_ticket(db: &SqlitePool, id: i64, patch: TicketPatch) -> AppResult<Ticket> {
     let mut t = get_ticket(db, id).await?;
     if t.archived_at.is_some() {
@@ -265,15 +272,31 @@ pub async fn update_ticket(db: &SqlitePool, id: i64, patch: TicketPatch) -> AppR
         }
         t.parallel = parallel;
     }
+    if let Some(model) = patch.model {
+        (t.model, t.model_agent) =
+            model.filter(|m| !m.model.trim().is_empty()).map(|m| (m.model, m.agent)).unzip();
+    }
+    if let Some(feedback) = patch.feedback {
+        if t.status != TicketStatus::Planning || t.agent_session_id.is_none() {
+            return Err(AppError::NotEditable);
+        }
+        t.pending_prompt = Some(feedback.trim().to_string()).filter(|f| !f.is_empty());
+    }
     t.updated_at = Utc::now();
-    sqlx::query("UPDATE tickets SET title = ?, body = ?, parallel = ?, updated_at = ? WHERE id = ?")
-        .bind(&t.title)
-        .bind(&t.body)
-        .bind(t.parallel)
-        .bind(t.updated_at)
-        .bind(id)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE tickets SET title = ?, body = ?, parallel = ?, model = ?, model_agent = ?,
+         pending_prompt = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&t.title)
+    .bind(&t.body)
+    .bind(t.parallel)
+    .bind(&t.model)
+    .bind(&t.model_agent)
+    .bind(&t.pending_prompt)
+    .bind(t.updated_at)
+    .bind(id)
+    .execute(db)
+    .await?;
     Ok(t)
 }
 
@@ -288,6 +311,10 @@ pub async fn move_ticket(
     let mut t = get_ticket(db, id).await?;
     if t.archived_at.is_some() || !t.status.user_can_move_to(to) {
         return Err(AppError::InvalidTransition { from: t.status, to });
+    }
+    // A ticket sent back from Done continues its session, which needs something to say.
+    if to == TicketStatus::Ready && t.agent_session_id.is_some() && t.pending_prompt.is_none() {
+        return Err(invalid("write feedback for the agent before sending the ticket to Ready"));
     }
     let column: Vec<(i64, f64)> =
         sqlx::query_as("SELECT id, position FROM tickets WHERE status = ? AND id != ? ORDER BY position")
@@ -360,8 +387,8 @@ pub async fn trash_ticket(db: &SqlitePool, id: i64) -> AppResult<Ticket> {
     get_ticket(db, id).await
 }
 
-/// Takes a ticket out of the trash and puts it at the bottom of Planning. Like after a cancel,
-/// its next run starts a new session; the transcript is kept.
+/// Takes a ticket out of the trash and puts it at the bottom of Planning. Its next run starts
+/// a new session; the transcript is kept.
 pub async fn restore_ticket(db: &SqlitePool, id: i64) -> AppResult<Ticket> {
     if get_ticket(db, id).await?.archived_at.is_none() {
         return Err(invalid("the ticket is not in the trash"));
@@ -413,7 +440,18 @@ pub async fn projects_with_startable(db: &SqlitePool) -> AppResult<Vec<i64>> {
 
 /// Claims the top Ready ticket of a project that may start: moves it to In Progress and
 /// consumes its pending prompt. Returns `None` if there is nothing to start.
+#[cfg(test)]
 pub async fn claim_next_ready(db: &SqlitePool, project_id: i64) -> AppResult<Option<RunPlan>> {
+    claim_next_ready_if(db, project_id, |_| true).await
+}
+
+/// Like `claim_next_ready`, but leaves the project's top startable ticket where it is (and
+/// returns `None`) if `may_start` says no, e.g. because its agent is paused.
+pub async fn claim_next_ready_if(
+    db: &SqlitePool,
+    project_id: i64,
+    may_start: impl Fn(&Ticket) -> bool,
+) -> AppResult<Option<RunPlan>> {
     let mut tx = db.begin().await?;
     let next: Option<Ticket> = sqlx::query_as(&format!(
         "SELECT * FROM tickets t WHERE t.project_id = ? AND {STARTABLE} ORDER BY t.position LIMIT 1"
@@ -421,7 +459,7 @@ pub async fn claim_next_ready(db: &SqlitePool, project_id: i64) -> AppResult<Opt
     .bind(project_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(mut ticket) = next else { return Ok(None) };
+    let Some(mut ticket) = next.filter(|t| may_start(t)) else { return Ok(None) };
     let cwd: String = sqlx::query_scalar("SELECT path FROM projects WHERE id = ?")
         .bind(project_id)
         .fetch_one(&mut *tx)
@@ -492,11 +530,28 @@ pub async fn send_back_to_ready(db: &SqlitePool, id: i64, comment: &str) -> AppR
     get_ticket(db, id).await
 }
 
-/// Back to Planning after a cancel; the next run starts a fresh session.
-pub async fn reset_to_planning(db: &SqlitePool, id: i64) -> AppResult<Ticket> {
+/// In Progress → top of Ready after the agent hit its usage limit; `prompt` continues the
+/// session once the limit lifts.
+pub async fn requeue(db: &SqlitePool, id: i64, prompt: &str) -> AppResult<Ticket> {
     sqlx::query(
-        "UPDATE tickets SET status = 'planning', agent_session_id = NULL, agent = NULL, pending_prompt = NULL,
-         position = ?, updated_at = ? WHERE id = ?",
+        "UPDATE tickets SET status = 'ready', pending_prompt = ?1, updated_at = ?2,
+           position = (SELECT COALESCE(MIN(position) - 1, 0) FROM tickets WHERE status = 'ready')
+         WHERE id = ?3",
+    )
+    .bind(prompt)
+    .bind(Utc::now())
+    .bind(id)
+    .execute(db)
+    .await?;
+    get_ticket(db, id).await
+}
+
+/// Back to Planning after a cancel. Like a Done ticket sent back to Planning, it keeps its
+/// session: feedback written there continues it. A ticket whose run never got a session
+/// starts over with its prompt.
+pub async fn cancel_to_planning(db: &SqlitePool, id: i64) -> AppResult<Ticket> {
+    sqlx::query(
+        "UPDATE tickets SET status = 'planning', pending_prompt = NULL, position = ?, updated_at = ? WHERE id = ?",
     )
     .bind(end_of_column(db, TicketStatus::Planning).await?)
     .bind(Utc::now())
@@ -606,7 +661,27 @@ pub async fn get_usage(db: &SqlitePool) -> AppResult<Usage> {
     .bind(since)
     .fetch_one(db)
     .await?;
-    Ok(Usage { limits, week_input_tokens, week_output_tokens, week_cost_usd })
+    Ok(Usage { limits, week_input_tokens, week_output_tokens, week_cost_usd, paused_until: None })
+}
+
+const PAUSES_KEY: &str = "agent_pauses";
+
+/// Agents that hit their usage limit, and until when.
+pub async fn get_pauses(db: &SqlitePool) -> AppResult<HashMap<String, DateTime<Utc>>> {
+    let raw: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(PAUSES_KEY)
+        .fetch_optional(db)
+        .await?;
+    Ok(raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default())
+}
+
+pub async fn save_pauses(db: &SqlitePool, pauses: &HashMap<String, DateTime<Utc>>) -> AppResult<()> {
+    sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+        .bind(PAUSES_KEY)
+        .bind(serde_json::to_string(pauses)?)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 // ---- settings ---------------------------------------------------------------
@@ -660,7 +735,7 @@ mod tests {
     async fn ticket(db: &SqlitePool, project_id: i64, title: &str) -> Ticket {
         create_ticket(
             db,
-            NewTicket { project_id, title: title.into(), body: "do it".into(), parallel: false },
+            NewTicket { project_id, title: title.into(), body: "do it".into(), parallel: false, model: None },
         )
         .await
         .unwrap()
@@ -761,6 +836,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn done_ticket_goes_back_to_planning_with_its_session() {
+        let db = db::open_in_memory().await.unwrap();
+        let p = project(&db, "p").await;
+        let t = ticket(&db, p.id, "t").await;
+        let feedback = |f: &str| TicketPatch { feedback: Some(f.into()), ..Default::default() };
+        assert!(matches!(update_ticket(&db, t.id, feedback("x")).await, Err(AppError::NotEditable)));
+
+        set_session(&db, t.id, "s1", "claude").await.unwrap();
+        set_status(&db, t.id, TicketStatus::Done).await.unwrap();
+        let back = move_ticket(&db, t.id, TicketStatus::Planning, None).await.unwrap();
+        assert_eq!(back.status, TicketStatus::Planning);
+        assert_eq!(get_ticket(&db, t.id).await.unwrap().agent_session_id.as_deref(), Some("s1"));
+
+        let err = move_ticket(&db, t.id, TicketStatus::Ready, None).await.unwrap_err();
+        assert!(matches!(err, AppError::Invalid { .. }), "feedback required");
+        assert_eq!(update_ticket(&db, t.id, feedback("  ")).await.unwrap().pending_prompt, None);
+        update_ticket(&db, t.id, feedback(" fix it ")).await.unwrap();
+        move_ticket(&db, t.id, TicketStatus::Ready, None).await.unwrap();
+
+        let plan = claim_next_ready(&db, p.id).await.unwrap().unwrap();
+        assert_eq!(plan.prompt, "fix it");
+        assert_eq!(plan.resume.as_deref(), Some("s1"));
+    }
+
+    #[tokio::test]
     async fn body_is_locked_outside_planning() {
         let db = db::open_in_memory().await.unwrap();
         let p = project(&db, "p").await;
@@ -794,7 +894,7 @@ mod tests {
         // Parallel tickets start regardless, and don't block the queue.
         let q = create_ticket(
             &db,
-            NewTicket { project_id: p.id, title: "q".into(), body: "?".into(), parallel: true },
+            NewTicket { project_id: p.id, title: "q".into(), body: "?".into(), parallel: true, model: None },
         )
         .await
         .unwrap();
@@ -832,8 +932,12 @@ mod tests {
         assert_eq!(plan.prompt, "also add tests");
         assert_eq!(plan.resume.as_deref(), Some("sess-1"));
 
-        let reset = reset_to_planning(&db, t.id).await.unwrap();
-        assert_eq!((reset.status, reset.agent_session_id), (TicketStatus::Planning, None));
+        let cancelled = cancel_to_planning(&db, t.id).await.unwrap();
+        assert_eq!(
+            (cancelled.status, cancelled.agent_session_id.as_deref()),
+            (TicketStatus::Planning, Some("sess-1")),
+            "a cancelled ticket keeps its session"
+        );
     }
 
     #[tokio::test]

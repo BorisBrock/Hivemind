@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::error::AppResult;
-use crate::models::{AgentOptions, EventData, UsageLimits};
+use crate::models::{AgentOptions, EventData, ModelOption, UsageLimits};
 
 /// Standing instructions for every agent, so it knows it runs unattended.
 pub const INSTRUCTIONS: &str = "You are running unattended inside Hivemind, a task board. Nobody watches \
@@ -55,6 +55,8 @@ pub enum AgentEvent {
     Transcript(EventData),
     /// Plan usage reported by the agent.
     Limits(UsageLimits),
+    /// The agent refused work because the plan's usage limit is reached.
+    LimitReached,
     /// The agent ended its turn waiting for the user (without using `ask_user`).
     Blocked {
         needs_action: Option<String>,
@@ -104,5 +106,14 @@ pub async fn check(agent: &str, path: Option<&std::path::Path>) -> AppResult<Str
         "opencode" => opencode::check(path).await,
         "vibe" => vibe::check(path).await,
         _ => claude::check(path).await,
+    }
+}
+
+/// Models the user can pick for an agent's tickets.
+pub async fn models(agent: &str, path: Option<&std::path::Path>) -> AppResult<Vec<ModelOption>> {
+    match agent {
+        "opencode" => opencode::models(path).await,
+        "vibe" => Ok(vibe::models()),
+        _ => Ok(claude::models()),
     }
 }

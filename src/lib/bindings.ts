@@ -38,8 +38,15 @@ export const commands = {
 	sendBackToReady: (id: number, comment: string) => __TAURI_INVOKE<Ticket_Serialize>("send_back_to_ready", { id, comment }),
 	cancelTicket: (id: number) => __TAURI_INVOKE<Ticket_Serialize>("cancel_ticket", { id }),
 	getUsage: () => __TAURI_INVOKE<Usage_Serialize>("get_usage"),
+	/**  Starts Ready tickets now that wait for an agent's usage limit to reset. */
+	resumeAgents: () => __TAURI_INVOKE<null>("resume_agents"),
 	/**  Checks that the agent CLI can be found and runs; returns its version. */
 	checkAgent: (agent: string, path: string) => __TAURI_INVOKE<string>("check_agent", { agent, path }),
+	/**
+	 *  Models that can be picked for tickets run by `agent` (whose executable is at `path`, or
+	 *  found on PATH when empty).
+	 */
+	listModels: (agent: string, path: string) => __TAURI_INVOKE<ModelOption[]>("list_models", { agent, path }),
 	getSettings: () => __TAURI_INVOKE<Settings_Serialize>("get_settings"),
 	saveSettings: (settings: Settings_Deserialize) => __TAURI_INVOKE<null>("save_settings", { settings }),
 	/**  Checked-out git branch of `path`, or `None` if it isn't in a git repository. */
@@ -132,6 +139,19 @@ export type LocalFile = {
 	canOpen: boolean,
 };
 
+/**  A model for one agent, e.g. `opus` for `claude` or `opencode/big-pickle` for `opencode`. */
+export type ModelChoice = {
+	agent: string,
+	model: string,
+};
+
+/**  An entry of the model picker. */
+export type ModelOption = {
+	/**  Passed to the agent's `--model`. */
+	id: string,
+	label: string,
+};
+
 export type NewProject = NewProject_Serialize | NewProject_Deserialize;
 
 export type NewProject_Deserialize = {
@@ -157,6 +177,8 @@ export type NewTicket_Deserialize = {
 	title: string,
 	body: string,
 	parallel?: boolean,
+	/**  `None` runs the agent's default model. */
+	model?: ModelChoice | null,
 };
 
 export type NewTicket_Serialize = {
@@ -164,6 +186,8 @@ export type NewTicket_Serialize = {
 	title: string,
 	body: string,
 	parallel: boolean,
+	/**  `None` runs the agent's default model. */
+	model: ModelChoice | null,
 };
 
 export type Project = Project_Serialize | Project_Deserialize;
@@ -321,12 +345,32 @@ export type TicketPatch_Deserialize = {
 	title?: string | null,
 	body?: string | null,
 	parallel?: boolean | null,
+	/**
+	 *  `Some(None)` goes back to the agent's default model. Can change at any time; a running
+	 *  agent picks it up with its next turn.
+	 */
+	model?: ModelChoice | null,
+	/**
+	 *  Feedback for the agent of a ticket sent back from Done to Planning; it becomes the next
+	 *  prompt of the same session. Only in Planning, only with a session; empty clears it.
+	 */
+	feedback?: string | null,
 };
 
 export type TicketPatch_Serialize = {
 	title: string | null,
 	body: string | null,
 	parallel: boolean | null,
+	/**
+	 *  `Some(None)` goes back to the agent's default model. Can change at any time; a running
+	 *  agent picks it up with its next turn.
+	 */
+	model?: ModelChoice | null,
+	/**
+	 *  Feedback for the agent of a ticket sent back from Done to Planning; it becomes the next
+	 *  prompt of the same session. Only in Planning, only with a session; empty clears it.
+	 */
+	feedback: string | null,
 };
 
 export type TicketStatus = "planning" | "ready" | "in_progress" | "needs_input" | "done";
@@ -351,6 +395,12 @@ export type Ticket_Deserialize = {
 	updatedAt: string,
 	/**  When the ticket was closed and moved to the trash; `None` while it is on the board. */
 	archivedAt?: string | null,
+	/**
+	 *  Model picked for this ticket and the agent it was picked for. Only used when that agent
+	 *  runs the ticket; otherwise (and when `None`) the agent's default from the settings applies.
+	 */
+	model?: string | null,
+	modelAgent?: string | null,
 };
 
 export type Ticket_Serialize = {
@@ -373,6 +423,12 @@ export type Ticket_Serialize = {
 	updatedAt: string,
 	/**  When the ticket was closed and moved to the trash; `None` while it is on the board. */
 	archivedAt: string | null,
+	/**
+	 *  Model picked for this ticket and the agent it was picked for. Only used when that agent
+	 *  runs the ticket; otherwise (and when `None`) the agent's default from the settings applies.
+	 */
+	model: string | null,
+	modelAgent: string | null,
 };
 
 /**  What the status bar shows. */
@@ -392,6 +448,8 @@ export type UsageLimits_Deserialize = {
 	sevenDay?: UsageWindow_Deserialize | null,
 	/**  When Claude last reported these numbers. */
 	reportedAt?: string | null,
+	/**  Set when Claude reported the limit as reached: when it lifts again. */
+	rejectedUntil?: string | null,
 };
 
 export type UsageLimits_Serialize = {
@@ -400,6 +458,8 @@ export type UsageLimits_Serialize = {
 	sevenDay: UsageWindow_Serialize | null,
 	/**  When Claude last reported these numbers. */
 	reportedAt: string | null,
+	/**  Set when Claude reported the limit as reached: when it lifts again. */
+	rejectedUntil: string | null,
 };
 
 /**  Plan usage window reported by Claude Code (`rate_limit_event`). */
@@ -426,6 +486,8 @@ export type Usage_Deserialize = {
 	weekInputTokens: number,
 	weekOutputTokens: number,
 	weekCostUsd: number | null,
+	/**  An agent hit its usage limit: Ready tickets wait until then and start by themselves. */
+	pausedUntil?: string | null,
 };
 
 /**  What the status bar shows. */
@@ -435,6 +497,8 @@ export type Usage_Serialize = {
 	weekInputTokens: number,
 	weekOutputTokens: number,
 	weekCostUsd: number | null,
+	/**  An agent hit its usage limit: Ready tickets wait until then and start by themselves. */
+	pausedUntil: string | null,
 };
 
 /* Tauri Specta runtime */

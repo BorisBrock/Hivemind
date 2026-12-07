@@ -176,8 +176,15 @@ pub async fn restore_ticket(db: Db<'_>, id: i64) -> AppResult<Ticket> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_usage(db: Db<'_>) -> AppResult<Usage> {
-    repo::get_usage(&db).await
+pub async fn get_usage(agents: Agents<'_>) -> AppResult<Usage> {
+    agents.usage().await
+}
+
+/// Starts Ready tickets now that wait for an agent's usage limit to reset.
+#[tauri::command]
+#[specta::specta]
+pub async fn resume_agents(agents: Agents<'_>) -> AppResult<()> {
+    agents.resume_now().await
 }
 
 /// Checks that the agent CLI can be found and runs; returns its version.
@@ -186,6 +193,15 @@ pub async fn get_usage(db: Db<'_>) -> AppResult<Usage> {
 pub async fn check_agent(agent: String, path: String) -> AppResult<String> {
     let path = Some(path.trim()).filter(|p| !p.is_empty()).map(std::path::Path::new);
     crate::agent::check(&agent, path).await
+}
+
+/// Models that can be picked for tickets run by `agent` (whose executable is at `path`, or
+/// found on PATH when empty).
+#[tauri::command]
+#[specta::specta]
+pub async fn list_models(agent: String, path: String) -> AppResult<Vec<ModelOption>> {
+    let path = Some(path.trim()).filter(|p| !p.is_empty()).map(std::path::Path::new);
+    crate::agent::models(&agent, path).await
 }
 
 #[tauri::command]

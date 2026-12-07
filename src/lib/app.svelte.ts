@@ -3,6 +3,7 @@ import {
   events,
   type AppError,
   type GroupPatch,
+  type ModelOption,
   type NewProject,
   type NewTicket,
   type ProjectGroup,
@@ -34,7 +35,12 @@ export const COLUMNS: { status: TicketStatus; label: string }[] = [
 
 /** Mirrors `TicketStatus::user_can_move_to` in the backend. */
 export function userCanMove(from: TicketStatus, to: TicketStatus) {
-  return from === to || (from === "planning" && to === "ready") || (from === "ready" && to === "planning");
+  return (
+    from === to ||
+    (from === "planning" && to === "ready") ||
+    (from === "ready" && to === "planning") ||
+    (from === "done" && to === "planning")
+  );
 }
 
 /** First non-heading line of a ticket's prompt, without markdown syntax, as a card preview. */
@@ -118,6 +124,10 @@ class AppState {
   /** Transcripts of tickets opened in this session, kept live by backend events. */
   transcripts = $state<Record<number, TicketEvent[]>>({});
 
+  /** Models offered per agent and executable path, loaded on first use. */
+  private models = $state<Record<string, { options: ModelOption[]; error?: string }>>({});
+  private modelRequests = new Set<string>();
+
   /** Board search; matches title, prompt and project name. */
   search = $state("");
 
@@ -169,6 +179,21 @@ class AppState {
     applyAppearance(next.theme, next.palette);
     this.settings = next;
     await this.run(() => commands.saveSettings(next));
+  }
+
+  /** Models offered for `agent`; undefined while they load (started on the first call). */
+  modelsFor(agent: string) {
+    const path = agent === "opencode" ? this.settings.opencodePath : this.settings.claudePath;
+    const key = `${agent}\n${path}`;
+    // Tracked outside the state: this runs while rendering, where state must not change.
+    if (!this.modelRequests.has(key)) {
+      this.modelRequests.add(key);
+      commands
+        .listModels(agent, path)
+        .then((options) => (this.models[key] = { options }))
+        .catch((e) => (this.models[key] = { options: [], error: errorMessage(e) }));
+    }
+    return this.models[key];
   }
 
   /** Agent-driven changes arrive as events from the backend. */
@@ -351,6 +376,11 @@ class AppState {
   /** Saves a pasted image; returns its absolute path, or undefined on failure. */
   async saveAttachment(dataBase64: string, extension: string) {
     return this.run(() => commands.saveAttachment(dataBase64, extension));
+  }
+
+  /** Starts Ready tickets that wait for a usage limit to reset, without waiting. */
+  async resumeAgents() {
+    await this.run(() => commands.resumeAgents());
   }
 
   async cancelTicket(id: number) {
