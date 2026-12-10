@@ -209,6 +209,17 @@
     });
   }
 
+  /** Only Claude Code sessions can be compacted. */
+  const canCompact = $derived(!!ticket?.agentSessionId && ticket.agent !== "opencode" && !trashed);
+  let compacting = $state(false);
+
+  async function compact() {
+    if (!ticket) return;
+    compacting = true;
+    await app.compactTicket(ticket.id);
+    compacting = false;
+  }
+
   async function cancel() {
     if (!ticket) return;
     const confirmed = await confirm({
@@ -310,6 +321,19 @@
 
 {#snippet modelPicker()}
   <ModelPicker {agent} value={editable ? model : savedModel} onchange={pickModel} />
+{/snippet}
+
+{#snippet compactButton()}
+  {#if canCompact}
+    <button
+      class="rounded-md px-3 py-1.5 text-muted hover:bg-raised hover:text-fg disabled:opacity-50"
+      disabled={compacting}
+      title="Replaces the agent's conversation so far with a summary, so the next turn starts with a smaller context. The ticket returns here afterwards."
+      onclick={compact}
+    >
+      Compact session
+    </button>
+  {/if}
 {/snippet}
 
 {#snippet parallelToggle()}
@@ -528,6 +552,7 @@
         Delete
       </button>
       {@render modelPicker()}
+      {@render compactButton()}
       <button
         class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised disabled:opacity-50"
         disabled={!feedbackDirty}
@@ -586,6 +611,7 @@
       </button>
     {:else if ticket?.status === "done"}
       {@render modelPicker()}
+      {@render compactButton()}
       <button
         class="ml-auto rounded-md border border-line px-3 py-1.5 hover:bg-raised"
         title="Keeps the session; write your feedback there and send it to Ready when it's done"
@@ -612,6 +638,7 @@
       <button class="rounded-md px-3 py-1.5 text-danger hover:bg-raised" onclick={cancel}>Cancel agent</button
       >
       {@render modelPicker()}
+      {@render compactButton()}
       <button
         class="ml-auto rounded-md bg-accent px-4 py-1.5 font-medium text-bg disabled:opacity-50"
         disabled={!message.trim() || sending}

@@ -36,6 +36,8 @@ export const commands = {
 	replyToTicket: (id: number, text: string) => __TAURI_INVOKE<Ticket_Serialize>("reply_to_ticket", { id, text }),
 	/**  Done → Ready; `comment` becomes the next prompt of the same agent session. */
 	sendBackToReady: (id: number, comment: string) => __TAURI_INVOKE<Ticket_Serialize>("send_back_to_ready", { id, comment }),
+	/**  Replaces the agent session of an idle ticket with a summary, to free up its context. */
+	compactTicket: (id: number) => __TAURI_INVOKE<Ticket_Serialize>("compact_ticket", { id }),
 	cancelTicket: (id: number) => __TAURI_INVOKE<Ticket_Serialize>("cancel_ticket", { id }),
 	getUsage: () => __TAURI_INVOKE<Usage_Serialize>("get_usage"),
 	/**  Starts Ready tickets now that wait for an agent's usage limit to reset. */
