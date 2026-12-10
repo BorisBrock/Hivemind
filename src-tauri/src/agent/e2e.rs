@@ -1,10 +1,11 @@
-//! End-to-end runs against the real Claude Code CLI. They cost tokens, so they are ignored
+//! End-to-end runs against the real agent CLIs. They cost tokens, so they are ignored
 //! by default. Run with (after `cargo build`, which provides the MCP server binary):
 //!
 //!     HIVEMIND_CLAUDE_MODEL=haiku HIVEMIND_OPENCODE_MODEL=opencode/big-pickle \
 //!         cargo test agent::e2e -- --ignored --nocapture --test-threads 1
 //!
-//! Each scenario runs once per agent (`agent::e2e::claude::*`, `agent::e2e::opencode::*`).
+//! Each scenario runs once per agent (`agent::e2e::claude::*`, `agent::e2e::opencode::*`,
+//! `agent::e2e::vibe::*`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use super::Agents;
 use super::claude::ClaudeBackend;
 use super::manager::{AgentManager, Notifier};
 use super::opencode::OpenCodeBackend;
+use super::vibe::VibeBackend;
 use crate::db;
 use crate::models::*;
 use crate::repo;
@@ -51,6 +53,7 @@ async fn env(name: &str, agent: &str) -> Env {
     let backend = Arc::new(Agents {
         claude: ClaudeBackend::new(&base, &mcp_exe).unwrap(),
         opencode: OpenCodeBackend::new(&base, &mcp_exe).unwrap(),
+        vibe: VibeBackend::new(&base, &mcp_exe).unwrap(),
     });
     let agents = AgentManager::new(db.clone(), backend, Arc::new(PrintNotifier));
     let settings = Settings { agent: agent.into(), ..Default::default() };
@@ -108,11 +111,9 @@ async fn simple_task_finishes(agent: &str) {
     e.wait_for(id, TicketStatus::Done).await;
     assert_eq!(std::fs::read_to_string(e.project_dir.join("hello.txt")).unwrap().trim(), "hello");
     let events = repo::list_events(&e.db, id).await.unwrap();
-    assert!(
-        events.iter().any(
-            |ev| matches!(&ev.data, EventData::ToolUse { name, .. } if name.eq_ignore_ascii_case("write"))
-        )
-    );
+    assert!(events.iter().any(
+        |ev| matches!(&ev.data, EventData::ToolUse { name, .. } if name.to_lowercase().contains("write"))
+    ));
     assert!(events.iter().any(|ev| matches!(ev.data, EventData::TurnResult { is_error: false, .. })));
 }
 
@@ -188,6 +189,13 @@ macro_rules! per_agent {
                 async fn $scenario() { super::$scenario("opencode").await }
             )*
         }
+        mod vibe {
+            $(
+                #[tokio::test(flavor = "multi_thread")]
+                #[ignore = "runs the real Mistral Vibe CLI"]
+                async fn $scenario() { super::$scenario("vibe").await }
+            )*
+        }
     };
 }
 
@@ -217,7 +225,7 @@ fn processes_with(marker: &str) -> usize {
 #[tokio::test]
 #[ignore = "needs the real agent CLIs"]
 async fn check_reports_the_versions() {
-    for agent in ["claude", "opencode"] {
+    for agent in ["claude", "opencode", "vibe"] {
         let version = super::check(agent, None).await.unwrap();
         println!("  {version}");
         assert!(super::check(agent, Some(Path::new("/no/such/agent"))).await.is_err());

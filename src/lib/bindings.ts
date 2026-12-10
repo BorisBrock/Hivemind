@@ -269,17 +269,19 @@ export type Settings = Settings_Serialize | Settings_Deserialize;
 export type Settings_Deserialize = {
 	theme?: string,
 	palette?: string,
-	/**  Agent for new sessions: `claude` or `opencode`. */
+	/**  Agent for new sessions: `claude`, `opencode` or `vibe`. */
 	agent?: string,
 	/**  Paths of the agent executables; empty means "find it on PATH". */
 	claudePath?: string,
 	opencodePath?: string,
+	vibePath?: string,
 	/**
-	 *  Models passed to the agents (e.g. `sonnet`, `opencode/big-pickle`); empty means the
-	 *  agent's own default.
+	 *  Models passed to the agents (e.g. `sonnet`, `opencode/big-pickle`, a Vibe model alias);
+	 *  empty means the agent's own default.
 	 */
 	claudeModel?: string,
 	opencodeModel?: string,
+	vibeModel?: string,
 	/**  Where projects without a group are listed in the sidebar: `top` or `bottom`. */
 	ungroupedProjects?: string,
 };
@@ -287,17 +289,19 @@ export type Settings_Deserialize = {
 export type Settings_Serialize = {
 	theme: string,
 	palette: string,
-	/**  Agent for new sessions: `claude` or `opencode`. */
+	/**  Agent for new sessions: `claude`, `opencode` or `vibe`. */
 	agent: string,
 	/**  Paths of the agent executables; empty means "find it on PATH". */
 	claudePath: string,
 	opencodePath: string,
+	vibePath: string,
 	/**
-	 *  Models passed to the agents (e.g. `sonnet`, `opencode/big-pickle`); empty means the
-	 *  agent's own default.
+	 *  Models passed to the agents (e.g. `sonnet`, `opencode/big-pickle`, a Vibe model alias);
+	 *  empty means the agent's own default.
 	 */
 	claudeModel: string,
 	opencodeModel: string,
+	vibeModel: string,
 	/**  Where projects without a group are listed in the sidebar: `top` or `bottom`. */
 	ungroupedProjects: string,
 };
