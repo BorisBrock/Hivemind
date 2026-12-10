@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getVersion } from "@tauri-apps/api/app";
   import { open } from "@tauri-apps/plugin-dialog";
   import { app, errorMessage } from "$lib/app.svelte";
   import { commands, PALETTE_SIZE } from "$lib/bindings";
@@ -38,6 +39,13 @@
   let checking = $state(false);
 
   const close = () => (app.settingsOpen = false);
+
+  // Stamped into Cargo.toml from the git tag by tools/set-version.sh; 0.0.0 in untagged builds.
+  let version = $state<string | null>(null);
+  getVersion().then(
+    (v) => (version = v),
+    () => {},
+  );
 
   async function saveText() {
     const changed = (Object.keys(drafts) as (keyof typeof drafts)[]).some(
@@ -230,6 +238,11 @@
   </div>
 
   {#snippet footer()}
+    {#if version}
+      <span class="text-xs text-muted select-text" title="Hivemind version">
+        Hivemind {version === "0.0.0" ? "development build" : `v${version}`}
+      </span>
+    {/if}
     <button class="ml-auto rounded-md bg-accent px-4 py-1.5 font-medium text-bg" onclick={close}>Done</button>
   {/snippet}
 </Modal>
