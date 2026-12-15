@@ -89,6 +89,16 @@
     groups = e.detail.items;
   }
 
+  type ProjectStatus = "needs_input" | "active" | "idle";
+
+  /** Needs input wins over working: it is the state that waits for the user. */
+  function statusOf(projectIds: number[]): ProjectStatus {
+    const tickets = app.tickets.filter((t) => projectIds.includes(t.projectId));
+    if (tickets.some((t) => t.status === "needs_input")) return "needs_input";
+    if (tickets.some((t) => t.status === "in_progress")) return "active";
+    return "idle";
+  }
+
   async function finalizeGroups(e: CustomEvent<DndEvent<GroupItem>>) {
     groups = e.detail.items;
     await app.reorderGroups(groups.map((g) => g.group));
@@ -168,6 +178,7 @@
         {#each groups as item (item.id)}
           {@const group = item.group}
           {@const allHidden = item.projects.length > 0 && item.projects.every((p) => p.hidden)}
+          {@const groupStatus = statusOf(item.projects.map((p) => p.id))}
           <li animate:flip={{ duration: FLIP_MS }} class="rounded-lg bg-surface">
             <div class="group/header relative flex items-center gap-1">
               {#if group.collapsed}
@@ -207,6 +218,17 @@
                 <span class="shrink-0 rounded-full bg-raised px-2 text-xs text-muted"
                   >{item.projects.length}</span
                 >
+                {#if groupStatus !== "idle"}
+                  <!-- The working dot takes the colour of the first working project. -->
+                  <span
+                    class="ml-1 flex shrink-0"
+                    style:--project={projectColor(
+                      item.projects.find((p) => statusOf([p.id]) === "active")?.colorIndex ?? 9,
+                    )}
+                  >
+                    {@render statusDot(groupStatus, false)}
+                  </span>
+                {/if}
               </button>
               <div
                 class="flex gap-1 opacity-0 transition-opacity group-hover/header:opacity-100 focus-within:opacity-100"
@@ -274,8 +296,18 @@
   </div>
 </aside>
 
+{#snippet statusDot(status: ProjectStatus, showIdle: boolean)}
+  {#if status === "needs_input"}
+    <span class="size-2.5 shrink-0 rounded-full bg-accent" title="Needs input"></span>
+  {:else if status === "active"}
+    <ActivityDot />
+  {:else if showIdle}
+    <span class="size-2.5 shrink-0 rounded-full bg-line" title="Idle"></span>
+  {/if}
+{/snippet}
+
 {#snippet projectCard(project: Project)}
-  {@const active = app.tickets.some((t) => t.projectId === project.id && t.status === "in_progress")}
+  {@const status = statusOf([project.id])}
   <span class="absolute inset-y-2 left-0 w-1 rounded-r bg-(--project)"></span>
   <div class="flex items-center gap-1" class:opacity-50={project.hidden}>
     <div class="min-w-0 flex-1 truncate text-base font-semibold">{project.name}</div>
@@ -303,13 +335,7 @@
     >
       <Icon name="plus" size={14} />
     </button>
-    <span class="ml-1 flex">
-      {#if active}
-        <ActivityDot />
-      {:else}
-        <span class="size-2.5 shrink-0 rounded-full bg-line" title="Idle"></span>
-      {/if}
-    </span>
+    <span class="ml-1 flex">{@render statusDot(status, true)}</span>
   </div>
   <div class:opacity-50={project.hidden}>
     <button
