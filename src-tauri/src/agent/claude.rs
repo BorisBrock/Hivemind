@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use base64::Engine;
 use serde_json::{Value, json};
@@ -23,6 +24,12 @@ use crate::error::AppResult;
 use crate::models::{EventData, ModelOption, UsageLimits, UsageWindow};
 
 const LABEL: &str = "Claude Code";
+
+/// How long the CLI may take to exit once its last turn is over. Claude moves a command that
+/// outlasts its timeout to the background and then waits, after its final `result`, for that
+/// task to finish (up to 30 minutes) before it exits; the ticket would stay In Progress all
+/// that time. Past this grace the run is over and its process tree, with those tasks, stopped.
+const EXIT_GRACE: Duration = Duration::from_secs(10);
 
 pub struct ClaudeBackend {
     /// Written once at start-up; points Claude at our own binary as the `ask_user` MCP server.
@@ -123,6 +130,9 @@ async fn drive(
 
     let mut parser = StreamParser::default();
     let mut saw_result = false;
+    // Set once the last turn is over: when the CLI must have exited by.
+    let mut exit_by: Option<tokio::time::Instant> = None;
+    let mut stopped_lingering = false;
     // User messages written to stdin, and how many of them Claude has echoed (taken in).
     let (mut sent, mut taken) = (1, 0);
     let mut lines = BufReader::new(stdout).lines();
@@ -134,6 +144,12 @@ async fn drive(
                     let _ = ack.send(());
                 }
                 return; // a cancelled run reports nothing more
+            }
+            _ = tokio::time::sleep_until(exit_by.unwrap_or_else(tokio::time::Instant::now)), if exit_by.is_some() => {
+                // Still waiting on background tasks: the agent's work is done all the same.
+                process::kill_tree(&mut child).await;
+                stopped_lingering = true;
+                break;
             }
             Some(text) = messages.recv() => {
                 let written = match stdin.as_mut() {
@@ -159,6 +175,12 @@ async fn drive(
                         if taken >= sent || taken == 0 {
                             stdin = None;
                         }
+                        if stdin.is_none() {
+                            exit_by = Some(tokio::time::Instant::now() + EXIT_GRACE);
+                        }
+                    } else {
+                        // Another turn started after all (e.g. a background task reported back).
+                        exit_by = None;
                     }
                     for event in parser.parse(&value) {
                         let _ = tx.send(event).await;
@@ -175,6 +197,7 @@ async fn drive(
     }
     let status = child.wait().await;
     let error = match status {
+        _ if stopped_lingering => None,
         Ok(s) if s.success() && saw_result => None,
         other => Some(stderr.failure(LABEL, other)),
     };
