@@ -240,8 +240,10 @@ impl StreamParser {
                 out.push(AgentEvent::Blocked { needs_action });
             }
             ("assistant", _) => {
-                // Claude Code's own message when the plan's usage limit is reached.
-                if v["error"] == "rate_limit" {
+                // Claude Code's own message when the plan's usage limit is reached. A subagent's
+                // refusal does not count: it can be for its model alone (e.g. one that needs
+                // usage credits), and the main agent carries on.
+                if v["error"] == "rate_limit" && v["parent_tool_use_id"].is_null() {
                     out.push(AgentEvent::LimitReached);
                 }
                 for block in blocks(v) {
@@ -287,8 +289,10 @@ impl StreamParser {
                     })
                 };
                 // When the limit is reached: the reset of the overall verdict, else the latest
-                // reset of the windows that refuse work.
-                let rejected_until = (info["status"] == "rejected")
+                // reset of the windows that refuse work. A model that needs usage credits is
+                // refused on its own while the plan still works: that is no limit of the plan.
+                let plan_refused = info["status"] == "rejected" && info["errorCode"] != "credits_required";
+                let rejected_until = plan_refused
                     .then(|| {
                         time(&info["resetsAt"]).or_else(|| {
                             ["five_hour", "seven_day"]
@@ -511,6 +515,17 @@ mod tests {
         ]);
         let AgentEvent::Limits(limits) = &events[0] else { panic!("expected limits") };
         assert_eq!(limits.rejected_until, chrono::DateTime::from_timestamp(2000, 0));
+    }
+
+    #[test]
+    fn a_subagent_refused_for_its_model_is_no_usage_limit() {
+        let events = parse_all(&[
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1798761600,"errorCode":"credits_required"}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"toolu_1","error":"rate_limit","message":{"content":[{"type":"text","text":"Usage credits are required for this model."}]}}"#,
+        ]);
+        assert!(!events.contains(&AgentEvent::LimitReached), "{events:?}");
+        let AgentEvent::Limits(limits) = &events[0] else { panic!("expected limits") };
+        assert_eq!(limits.rejected_until, None);
     }
 
     #[test]
