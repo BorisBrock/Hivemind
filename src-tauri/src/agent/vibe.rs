@@ -142,10 +142,63 @@ pub async fn check(configured: Option<&Path>) -> AppResult<String> {
     process::version(&find(configured)?).await
 }
 
-/// Model aliases the user can pick for Vibe tickets. Vibe has no CLI to list the configured
-/// models, so like Claude Code we offer the well-known aliases; `--model` accepts any alias.
+/// Models the user can pick for Vibe tickets.
+///
+/// Vibe has no CLI to list its models, so we read the catalog it last fetched into
+/// `$VIBE_HOME/model_catalog_cache.json` (Vibe refreshes it whenever it updates its own
+/// model picker) and offer its models by canonical id, which `--model` accepts. The cache
+/// format is Vibe-internal, so parsing is defensive: unexpected shapes skip entries, and a
+/// missing or unusable cache falls back to a few well-known aliases.
 pub fn models() -> Vec<crate::models::ModelOption> {
+    catalog_models().unwrap_or_else(fallback_models)
+}
+
+/// The newest usable catalog snapshot in Vibe's cache, in catalog order.
+fn catalog_models() -> Option<Vec<crate::models::ModelOption>> {
+    let home = std::env::var_os("VIBE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|h| h.join(".vibe")))?;
+    let text = std::fs::read_to_string(home.join("model_catalog_cache.json")).ok()?;
+    parse_catalog(&text)
+}
+
+/// Parses Vibe's catalog cache; `None` when nothing usable is in it.
+fn parse_catalog(text: &str) -> Option<Vec<crate::models::ModelOption>> {
+    let cache: Value = serde_json::from_str(text).ok()?;
+    let mut snapshots: Vec<&Value> = cache.as_object()?.values().collect();
+    snapshots.sort_by_key(|s| s.get("stored_at_timestamp").and_then(Value::as_i64).unwrap_or(0));
+    for snapshot in snapshots.into_iter().rev() {
+        let Some(entries) = snapshot.pointer("/payload/models").and_then(Value::as_array) else {
+            continue;
+        };
+        let mut models: Vec<crate::models::ModelOption> = Vec::new();
+        for entry in entries {
+            // Models locked behind a plan Vibe itself would not offer.
+            if entry.get("requires").is_some_and(|r| !r.is_null()) {
+                continue;
+            }
+            let Some(id) = entry.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            if models.iter().any(|m| m.id == id) {
+                continue;
+            }
+            let label = entry.get("label").and_then(Value::as_str).unwrap_or(id);
+            models.push(crate::models::ModelOption { id: id.into(), label: label.into() });
+        }
+        if !models.is_empty() {
+            return Some(models);
+        }
+    }
+    None
+}
+
+/// Well-known aliases when Vibe's catalog cache is missing or unreadable; `--model` accepts
+/// any alias.
+fn fallback_models() -> Vec<crate::models::ModelOption> {
     [
+        ("mistral-5-flash", "Mistral 5 Flash (Preview)"),
+        ("mistral-5-nano", "Mistral 5 Nano (Preview)"),
         ("mistral-large-4", "Mistral Large 4"),
         ("mistral-medium-3.5", "Mistral Medium 3.5"),
         ("devstral", "Devstral"),
@@ -404,6 +457,46 @@ mod tests {
     fn parse_all(lines: &[&str]) -> Vec<AgentEvent> {
         let mut p = StreamParser::default();
         lines.iter().flat_map(|l| p.parse(&serde_json::from_str(l).unwrap())).collect()
+    }
+
+    // Shape captured from a real model_catalog_cache.json (vibe 3.2.4): a map of snapshots,
+    // newest first wins; plan-locked, duplicate and id-less entries are skipped.
+    #[test]
+    fn parses_the_newest_catalog_snapshot() {
+        let cache = r#"{
+            "older": {"stored_at_timestamp": 100, "payload": {"models": [
+                {"id": "old-model", "label": "Old", "requires": null}
+            ]}},
+            "newer": {"stored_at_timestamp": 200, "payload": {"models": [
+                {"id": "mistral-5-0-flash", "label": "Mistral 5 Flash (Preview)",
+                 "aliases": ["mistral-5-flash"], "requires": null},
+                {"id": "locked", "label": "Locked", "requires": {"kind": "higher_plan"}},
+                {"id": "mistral-5-0-flash", "label": "Duplicate"},
+                {"label": "No id"},
+                {"id": "no-label"}
+            ]}}
+        }"#;
+        assert_eq!(
+            parse_catalog(cache),
+            Some(vec![
+                crate::models::ModelOption {
+                    id: "mistral-5-0-flash".into(),
+                    label: "Mistral 5 Flash (Preview)".into(),
+                },
+                crate::models::ModelOption { id: "no-label".into(), label: "no-label".into() },
+            ])
+        );
+    }
+
+    #[test]
+    fn unusable_catalog_cache_yields_none() {
+        assert_eq!(parse_catalog("not json"), None);
+        assert_eq!(parse_catalog("{}"), None);
+        assert_eq!(parse_catalog(r#"{"a": {"stored_at_timestamp": 1, "payload": {"models": []}}}"#), None);
+        assert_eq!(
+            parse_catalog(r#"{"a": {"payload": {"models": [{"requires": {"kind": "higher_plan"}}]}}}"#),
+            None
+        );
     }
 
     // Shapes captured from real `vibe -p --output streaming` output (vibe 3.1.4).
