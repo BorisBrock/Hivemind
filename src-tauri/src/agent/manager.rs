@@ -157,8 +157,8 @@ impl AgentManager {
         let Some(session) = ticket.agent_session_id.clone() else {
             return Err(invalid("the ticket has no agent session to compact"));
         };
-        if ticket.agent.as_deref().is_some_and(|a| a != "claude") {
-            return Err(invalid("only Claude Code sessions can be compacted"));
+        if ticket.agent.as_deref().is_some_and(|a| a != "claude" && a != "vibe") {
+            return Err(invalid("only Claude Code and Mistral Vibe sessions can be compacted"));
         }
         let cwd = repo::get_project(&self.db, ticket.project_id).await?.path;
         let ticket = self.set_status(ticket_id, TicketStatus::InProgress).await?;
