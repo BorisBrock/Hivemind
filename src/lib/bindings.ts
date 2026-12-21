@@ -484,6 +484,8 @@ export type UsageWindow_Serialize = {
 /**  What the status bar shows. */
 export type Usage_Deserialize = {
 	limits: UsageLimits_Deserialize,
+	/**  Mistral Vibe's monthly allowance; None when there is nothing to show. */
+	vibeBudget?: VibeBudget_Deserialize | null,
 	/**  Totals of the last 7 days, summed from finished agent turns. */
 	weekInputTokens: number,
 	weekOutputTokens: number,
@@ -495,12 +497,52 @@ export type Usage_Deserialize = {
 /**  What the status bar shows. */
 export type Usage_Serialize = {
 	limits: UsageLimits_Serialize,
+	/**  Mistral Vibe's monthly allowance; None when there is nothing to show. */
+	vibeBudget: VibeBudget_Serialize | null,
 	/**  Totals of the last 7 days, summed from finished agent turns. */
 	weekInputTokens: number,
 	weekOutputTokens: number,
 	weekCostUsd: number | null,
 	/**  An agent hit its usage limit: Ready tickets wait until then and start by themselves. */
 	pausedUntil: string | null,
+};
+
+/**
+ *  The Vibe Code monthly allowance, read from Mistral's billing API the same way
+ *  Vibe's own `/usage` view reads it (via the helper in `agent::vibe_usage`).
+ */
+export type VibeBudget = VibeBudget_Serialize | VibeBudget_Deserialize;
+
+/**
+ *  The Vibe Code monthly allowance, read from Mistral's billing API the same way
+ *  Vibe's own `/usage` view reads it (via the helper in `agent::vibe_usage`).
+ */
+export type VibeBudget_Deserialize = {
+	/**  Share of the monthly allowance used, 0.0–1.0. */
+	utilization: number | null,
+	resetsAt?: string | null,
+	/**  The plan's name, e.g. "INDIVIDUAL". */
+	plan?: string | null,
+	/**  Usage past 100% is billed instead of paused. */
+	payg: boolean,
+	/**  When we last read these numbers. */
+	reportedAt?: string | null,
+};
+
+/**
+ *  The Vibe Code monthly allowance, read from Mistral's billing API the same way
+ *  Vibe's own `/usage` view reads it (via the helper in `agent::vibe_usage`).
+ */
+export type VibeBudget_Serialize = {
+	/**  Share of the monthly allowance used, 0.0–1.0. */
+	utilization: number | null,
+	resetsAt: string | null,
+	/**  The plan's name, e.g. "INDIVIDUAL". */
+	plan: string | null,
+	/**  Usage past 100% is billed instead of paused. */
+	payg: boolean,
+	/**  When we last read these numbers. */
+	reportedAt: string | null,
 };
 
 /* Tauri Specta runtime */

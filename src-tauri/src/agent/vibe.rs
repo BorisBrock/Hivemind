@@ -129,7 +129,7 @@ impl VibeBackend {
 }
 
 /// The configured path, else `HIVEMIND_VIBE_BIN`, else `vibe` from PATH, else common install spots.
-fn find(configured: Option<&Path>) -> AppResult<PathBuf> {
+pub(crate) fn find(configured: Option<&Path>) -> AppResult<PathBuf> {
     let installed: Vec<PathBuf> = std::env::home_dir()
         .map(|h| [h.join(".local").join("bin"), h.join(".cargo").join("bin")])
         .into_iter()
