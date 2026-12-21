@@ -41,7 +41,8 @@ fn handle(line: &str) -> Option<Value> {
         "tools/list" => json!({ "tools": [{
             "name": TOOL_NAME,
             "description": "Ask the user a question or for a decision. After calling this, end your \
-                            turn immediately; the answer arrives as the next user message.",
+                            turn immediately — do not call wait or sleep tools; the answer arrives \
+                            as the next user message.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -57,8 +58,8 @@ fn handle(line: &str) -> Option<Value> {
         }]}),
         "tools/call" => json!({ "content": [{
             "type": "text",
-            "text": "Question delivered to the user. End your turn now without further text; \
-                     the answer will arrive as the next message.",
+            "text": "Question delivered to the user. End your turn now without further text and \
+                     without calling any wait or sleep tool; the answer will arrive as the next message.",
         }]}),
         _ => {
             return Some(json!({

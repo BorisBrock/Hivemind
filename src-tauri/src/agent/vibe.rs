@@ -21,7 +21,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -39,18 +39,27 @@ const LABEL: &str = "Mistral Vibe";
 /// Name under which Vibe exposes our MCP tool to the model (`mcp_<server>_<tool>`).
 const ASK_TOOL: &str = "mcp_hivemind_ask_user";
 
+/// How long the CLI may stay silent once the agent has asked its question. An agent that
+/// waits for the answer inside the CLI (Vibe has a `self.wait` tool) instead of ending its
+/// turn keeps the process alive, and the ticket would stay In Progress with dead answer
+/// buttons all that time. Past this grace without new output the run is over and its process
+/// tree stopped; the question stands, so the run ends as finished, not failed.
+const EXIT_GRACE: Duration = Duration::from_secs(10);
+
 pub struct VibeBackend {
     /// Our own binary, serving `ask_user` as an MCP server.
     mcp_exe: PathBuf,
     /// Per-run directories for the prompt file and Vibe's `export.json`.
     runs_dir: PathBuf,
+    /// How long a silent CLI may take to exit once the agent asked its question.
+    exit_grace: Duration,
 }
 
 impl VibeBackend {
     pub fn new(data_dir: &Path, mcp_exe: &Path) -> std::io::Result<Self> {
         let runs_dir = data_dir.join("vibe-runs");
         std::fs::create_dir_all(&runs_dir)?;
-        Ok(Self { mcp_exe: mcp_exe.to_path_buf(), runs_dir })
+        Ok(Self { mcp_exe: mcp_exe.to_path_buf(), runs_dir, exit_grace: EXIT_GRACE })
     }
 
     fn command(&self, request: &RunRequest) -> AppResult<(tokio::process::Command, PathBuf)> {
@@ -161,7 +170,7 @@ impl AgentBackend for VibeBackend {
         let spawned = process::spawn(LABEL, &request.cwd, cmd)?;
         let (tx, rx) = mpsc::channel(256);
         let (cancel_tx, cancel_rx) = oneshot::channel();
-        tokio::spawn(drive(spawned, run_dir, tx, cancel_rx));
+        tokio::spawn(drive(spawned, run_dir, tx, cancel_rx, self.exit_grace));
         // One prompt per process: messages sent while it works become the next turn.
         Ok(Run { events: rx, cancel: cancel_tx, messages: None })
     }
@@ -172,11 +181,15 @@ async fn drive(
     run_dir: PathBuf,
     tx: mpsc::Sender<AgentEvent>,
     mut cancel: oneshot::Receiver<oneshot::Sender<()>>,
+    exit_grace: Duration,
 ) {
     let Spawned { mut child, stdout, stderr, .. } = spawned;
     let started = Instant::now();
 
     let mut parser = StreamParser::default();
+    // Set once the agent asked a question: when a silent CLI must have exited by.
+    let mut exit_by: Option<tokio::time::Instant> = None;
+    let mut stopped_lingering = false;
     let mut lines = BufReader::new(stdout).lines();
     loop {
         tokio::select! {
@@ -186,6 +199,13 @@ async fn drive(
                     let _ = ack.send(());
                 }
                 return; // a cancelled run reports nothing more
+            }
+            _ = tokio::time::sleep_until(exit_by.unwrap_or_else(tokio::time::Instant::now)), if exit_by.is_some() => {
+                // Silent since the question: the agent waits inside the CLI instead of having
+                // ended its turn. Its work is done all the same; stop the tree and end the run.
+                process::kill_tree(&mut child).await;
+                stopped_lingering = true;
+                break;
             }
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {
@@ -197,6 +217,13 @@ async fn drive(
                     }
                     let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
                     for event in parser.parse(&value) {
+                        // Once the agent has asked, its turn should be over. New output means it
+                        // is still going, so the grace starts over; silence past it ends the run.
+                        if exit_by.is_some()
+                            || matches!(event, AgentEvent::Transcript(EventData::Question { .. }))
+                        {
+                            exit_by = Some(tokio::time::Instant::now() + exit_grace);
+                        }
                         let _ = tx.send(event).await;
                     }
                 }
@@ -217,9 +244,14 @@ async fn drive(
     {
         let _ = tx.send(AgentEvent::Session(id.into())).await;
     }
-    let _ = tx.send(parser.turn_result(&export, started.elapsed().as_millis() as i64)).await;
-    let success = matches!(&status, Ok(s) if s.success())
-        && export.as_ref().is_none_or(|e| e["outcome"].as_str() == Some("finished") && e["error"].is_null());
+    let _ =
+        tx.send(parser.turn_result(&export, started.elapsed().as_millis() as i64, stopped_lingering)).await;
+    // A run we stopped past its question's grace ended normally: the question stands.
+    let success = stopped_lingering
+        || (matches!(&status, Ok(s) if s.success())
+            && export
+                .as_ref()
+                .is_none_or(|e| e["outcome"].as_str() == Some("finished") && e["error"].is_null()));
     let error = if success {
         None
     } else {
@@ -344,7 +376,8 @@ impl StreamParser {
     }
 
     /// The turn summary: from the export when there is one (always written on a normal exit).
-    fn turn_result(&self, export: &Option<Value>, duration_ms: i64) -> AgentEvent {
+    /// A run we stopped ourselves past its question's grace counts as finished, not failed.
+    fn turn_result(&self, export: &Option<Value>, duration_ms: i64, stopped: bool) -> AgentEvent {
         let (is_error, cost_usd, input_tokens, output_tokens) = match export {
             Some(e) => {
                 let usage = &e["usage"];
@@ -356,8 +389,9 @@ impl StreamParser {
                     n(&usage["output_tokens"]),
                 )
             }
-            // Killed outright (SIGKILL): no export, count the turn as failed.
-            None => (true, 0.0, 0, 0),
+            // Killed outright (SIGKILL): no export, count the turn as failed — unless we
+            // stopped it deliberately past the grace after its question.
+            None => (!stopped, 0.0, 0, 0),
         };
         AgentEvent::Transcript(EventData::TurnResult {
             is_error,
@@ -512,7 +546,7 @@ mod tests {
             input_tokens,
             output_tokens,
             duration_ms,
-        }) = p.turn_result(&Some(export), 1500)
+        }) = p.turn_result(&Some(export), 1500, false)
         else {
             panic!("expected a turn result");
         };
@@ -522,9 +556,88 @@ mod tests {
         assert_eq!((input_tokens, output_tokens, duration_ms), (150, 7, 1500));
 
         // Without an export (killed outright) the turn counts as failed.
-        let AgentEvent::Transcript(EventData::TurnResult { is_error, .. }) = p.turn_result(&None, 10) else {
+        let AgentEvent::Transcript(EventData::TurnResult { is_error, .. }) = p.turn_result(&None, 10, false)
+        else {
             panic!("expected a turn result");
         };
         assert!(is_error);
+
+        // A run we stopped past its question's grace counts as finished, not failed.
+        let AgentEvent::Transcript(EventData::TurnResult { is_error, .. }) = p.turn_result(&None, 10, true)
+        else {
+            panic!("expected a turn result");
+        };
+        assert!(!is_error);
+    }
+
+    // A fake vibe that streams a settled ask_user call and then lingers silently, like an
+    // agent waiting in `self.wait` instead of ending its turn.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_silent_cli_after_its_question_is_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hivemind-vibe-linger-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("fake-vibe.sh");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\n\
+             echo '{\"id\":\"m1\",\"sessionId\":\"s-fake\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}'\n\
+             echo '{\"id\":\"e1\",\"sessionId\":\"s-fake\",\"type\":\"effect\",\"title\":\"mcp_hivemind_ask_user\",\"toolCallId\":\"Q1\",\"detail\":{\"toolName\":\"mcp_hivemind_ask_user\",\"input\":{\"question\":\"A or B?\",\"options\":[\"A\",\"B\"]},\"state\":{\"status\":\"completed\",\"outputText\":\"Question delivered\",\"display\":{\"success\":true}}}}'\n\
+             sleep 60\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let backend = VibeBackend {
+            mcp_exe: fake.clone(),
+            runs_dir: dir.join("runs"),
+            exit_grace: Duration::from_millis(300),
+        };
+        std::fs::create_dir_all(&backend.runs_dir).unwrap();
+        let run = backend
+            .start(RunRequest {
+                cwd: dir.clone(),
+                prompt: "ask".into(),
+                resume: None,
+                options: crate::models::AgentOptions {
+                    agent: "vibe".into(),
+                    binary: Some(fake.clone()),
+                    model: None,
+                },
+            })
+            .unwrap();
+
+        let mut events = Vec::new();
+        let mut rx = run.events;
+        let collect = async {
+            while let Some(event) = rx.recv().await {
+                events.push(event);
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(15), collect)
+            .await
+            .expect("the lingering CLI is stopped after the grace");
+
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::Session(id) if id == "s-fake")));
+        assert!(
+            events.iter().any(
+                |e| matches!(e, AgentEvent::Transcript(EventData::Question { question, .. }) if question == "A or B?")
+            ),
+            "the question is delivered: {events:?}"
+        );
+        // The run ends as finished, not failed: the question stands and the ticket moves to
+        // Needs Input, where its answer buttons work.
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::Transcript(EventData::TurnResult { is_error: false, .. }))),
+            "a successful turn result: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, AgentEvent::Exited { error: None })),
+            "a clean exit: {events:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
