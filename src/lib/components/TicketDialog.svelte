@@ -209,7 +209,7 @@
     });
   }
 
-  /** Only Claude Code sessions can be compacted. */
+  /** Only Claude Code and Mistral Vibe sessions can be compacted. */
   const canCompact = $derived(!!ticket?.agentSessionId && ticket.agent !== "opencode" && !trashed);
   let compacting = $state(false);
 
