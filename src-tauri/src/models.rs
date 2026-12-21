@@ -290,11 +290,29 @@ pub struct UsageLimits {
     pub rejected_until: Option<DateTime<Utc>>,
 }
 
+/// The Vibe Code monthly allowance, read from Mistral's billing API the same way
+/// Vibe's own `/usage` view reads it (via the helper in `agent::vibe_usage`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct VibeBudget {
+    /// Share of the monthly allowance used, 0.0–1.0.
+    pub utilization: f64,
+    pub resets_at: Option<DateTime<Utc>>,
+    /// The plan's name, e.g. "INDIVIDUAL".
+    pub plan: Option<String>,
+    /// Usage past 100% is billed instead of paused.
+    pub payg: bool,
+    /// When we last read these numbers.
+    pub reported_at: Option<DateTime<Utc>>,
+}
+
 /// What the status bar shows.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     pub limits: UsageLimits,
+    /// Mistral Vibe's monthly allowance; None when there is nothing to show.
+    pub vibe_budget: Option<VibeBudget>,
     /// Totals of the last 7 days, summed from finished agent turns.
     pub week_input_tokens: i64,
     pub week_output_tokens: i64,

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { app } from "$lib/app.svelte";
-  import type { UsageWindow } from "$lib/bindings";
+  import type { UsageWindow, VibeBudget } from "$lib/bindings";
   import Icon from "./Icon.svelte";
 
   // Usage is only reported while an agent runs; a window whose reset has passed is empty again.
@@ -22,12 +22,22 @@
       { label: "Week", hint: "Claude's 7-day usage window", window: current(limits?.sevenDay) },
     ].filter((w) => w.window),
   );
+  // Vibe's monthly allowance is read periodically, not reported by a run; a reset
+  // that has passed means the new month started, so the gauge is empty again.
+  const vibe = $derived.by(() => {
+    const b: VibeBudget | null | undefined = app.usage?.vibeBudget;
+    return b && b.resetsAt && Date.parse(b.resetsAt) <= now ? { ...b, utilization: 0 } : (b ?? null);
+  });
 
   const compact = (n: number) =>
     n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : `${n}`;
   const time = (iso?: string | null) =>
     iso
       ? new Date(iso).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })
+      : "?";
+  const day = (iso?: string | null) =>
+    iso
+      ? new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })
       : "?";
 </script>
 
@@ -55,6 +65,31 @@
       {pct}%
     </span>
   {/each}
+
+  {#if vibe}
+    {@const pct = Math.round((vibe.utilization ?? 0) * 100)}
+    {@const left = Math.max(0, 100 - pct)}
+    <span
+      class="flex items-center gap-1.5"
+      title="Vibe Code monthly allowance{vibe.plan ? ` (${vibe.plan})` : ''}: {pct}% used, resets {day(
+        vibe.resetsAt,
+      )}. Reported {time(vibe.reportedAt)}.{vibe.payg
+        ? ' Pay-as-you-go is on: usage past 100% is billed.'
+        : ''}"
+    >
+      Vibe
+      <span class="h-1.5 w-14 overflow-hidden rounded-full bg-raised">
+        <span
+          class="block h-full rounded-full"
+          class:bg-accent={vibe.payg || pct < 80}
+          class:bg-danger={!vibe.payg && pct >= 80}
+          style:width="{Math.min(pct, 100)}%"
+        ></span>
+      </span>
+      {left}% left{#if vibe.payg}
+        · PAYG{/if}
+    </span>
+  {/if}
 
   {#if pausedUntil}
     <span

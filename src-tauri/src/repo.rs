@@ -617,6 +617,7 @@ fn payload_kind(payload: &str) -> String {
 // ---- usage ------------------------------------------------------------------
 
 const LIMITS_KEY: &str = "usage_limits";
+const VIBE_BUDGET_KEY: &str = "vibe_budget";
 
 pub async fn log_turn(
     db: &SqlitePool,
@@ -647,12 +648,34 @@ pub async fn save_limits(db: &SqlitePool, limits: &UsageLimits) -> AppResult<()>
     Ok(())
 }
 
+/// Saves the Vibe Code monthly allowance; None clears it (nothing to show).
+pub async fn save_vibe_budget(db: &SqlitePool, budget: &Option<VibeBudget>) -> AppResult<()> {
+    match budget {
+        Some(budget) => {
+            sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+                .bind(VIBE_BUDGET_KEY)
+                .bind(serde_json::to_string(budget)?)
+                .execute(db)
+                .await?;
+        }
+        None => {
+            sqlx::query("DELETE FROM settings WHERE key = ?").bind(VIBE_BUDGET_KEY).execute(db).await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn get_usage(db: &SqlitePool) -> AppResult<Usage> {
     let raw: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
         .bind(LIMITS_KEY)
         .fetch_optional(db)
         .await?;
     let limits = raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default();
+    let raw: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(VIBE_BUDGET_KEY)
+        .fetch_optional(db)
+        .await?;
+    let vibe_budget = raw.and_then(|r| serde_json::from_str(&r).ok());
     let since = Utc::now() - chrono::Duration::days(7);
     let (week_input_tokens, week_output_tokens, week_cost_usd): (i64, i64, f64) = sqlx::query_as(
         "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(cost_usd), 0.0)
@@ -661,7 +684,14 @@ pub async fn get_usage(db: &SqlitePool) -> AppResult<Usage> {
     .bind(since)
     .fetch_one(db)
     .await?;
-    Ok(Usage { limits, week_input_tokens, week_output_tokens, week_cost_usd, paused_until: None })
+    Ok(Usage {
+        limits,
+        vibe_budget,
+        week_input_tokens,
+        week_output_tokens,
+        week_cost_usd,
+        paused_until: None,
+    })
 }
 
 const PAUSES_KEY: &str = "agent_pauses";

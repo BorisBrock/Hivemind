@@ -6,6 +6,7 @@ pub mod mcp;
 pub mod opencode;
 pub mod process;
 pub mod vibe;
+pub mod vibe_usage;
 
 #[cfg(test)]
 mod e2e;

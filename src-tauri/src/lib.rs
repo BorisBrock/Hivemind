@@ -124,6 +124,7 @@ pub fn run() {
             let kick = agents.clone();
             tauri::async_runtime::spawn(async move { kick.kick().await });
             tauri::async_runtime::spawn(agents.clone().watch());
+            tauri::async_runtime::spawn(agents.clone().watch_vibe_budget());
             app.manage(pool);
             app.manage(agents);
             app.manage(attachments::Attachments(attachments));

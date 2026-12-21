@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -42,6 +42,8 @@ pub struct AgentManager {
     pauses: Mutex<HashMap<String, DateTime<Utc>>>,
     /// Wakes `watch` when the pauses change.
     pauses_changed: Notify,
+    /// Serialises Vibe budget reads, so overlapping triggers run one at a time.
+    vibe_budget_read: tokio::sync::Mutex<()>,
 }
 
 /// Prompt that continues a ticket's session once the usage limit has lifted.
@@ -52,6 +54,8 @@ const UNKNOWN_RESET_WAIT: chrono::Duration = chrono::Duration::minutes(30);
 const RESET_MARGIN: chrono::Duration = chrono::Duration::minutes(1);
 /// Claude Code's command that replaces a session's conversation with a summary of it.
 const COMPACT: &str = "/compact";
+/// How often the Vibe Code monthly allowance is re-read between runs.
+const VIBE_BUDGET_POLL: Duration = Duration::from_secs(15 * 60);
 
 /// A running agent.
 struct Active {
@@ -74,6 +78,7 @@ impl AgentManager {
             schedule: Default::default(),
             pauses: Mutex::default(),
             pauses_changed: Notify::new(),
+            vibe_budget_read: Default::default(),
         })
     }
 
@@ -213,6 +218,33 @@ impl AgentManager {
         let mut usage = repo::get_usage(&self.db).await?;
         usage.paused_until = self.paused_until();
         Ok(usage)
+    }
+
+    /// Re-reads the Vibe Code monthly allowance and tells the UI. A read that fails
+    /// (Vibe updated, no network) keeps the last reading; one that finds no plan
+    /// clears it. Concurrent triggers share one read.
+    pub async fn refresh_vibe_budget(self: &Arc<Self>) {
+        let Ok(_guard) = self.vibe_budget_read.try_lock() else { return };
+        let Ok(settings) = repo::get_settings(&self.db).await else { return };
+        let configured = Some(settings.vibe_path.as_str()).filter(|s| !s.is_empty()).map(Path::new);
+        let super::vibe_usage::BudgetRead::Read(budget) = super::vibe_usage::read(configured).await else {
+            return;
+        };
+        if repo::save_vibe_budget(&self.db, &budget).await.is_err() {
+            return;
+        }
+        if let Ok(usage) = self.usage().await {
+            self.notifier.usage_changed(&usage);
+        }
+    }
+
+    /// Runs for the app's lifetime: re-reads the Vibe Code allowance on start and
+    /// then every `VIBE_BUDGET_POLL`, so the status bar follows the monthly budget.
+    pub async fn watch_vibe_budget(self: Arc<Self>) {
+        loop {
+            self.refresh_vibe_budget().await;
+            tokio::time::sleep(VIBE_BUDGET_POLL).await;
+        }
     }
 
     /// Lifts every usage-limit pause now (the user knows better) and starts Ready tickets.
@@ -384,6 +416,12 @@ impl AgentManager {
             if self.runs.lock().unwrap().remove(&ticket_id).is_some() {
                 let _ = self.set_status(ticket_id, TicketStatus::NeedsInput).await;
             }
+        }
+        // A Vibe turn spends the monthly allowance: re-read it, like Vibe's own
+        // footer does after each turn.
+        if agent == "vibe" {
+            let manager = self.clone();
+            tokio::spawn(async move { manager.refresh_vibe_budget().await });
         }
     }
 
