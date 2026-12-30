@@ -249,6 +249,8 @@ pub struct Settings {
     pub vibe_model: String,
     /// Where projects without a group are listed in the sidebar: `top` or `bottom`.
     pub ungrouped_projects: String,
+    /// Whether the transcript shows each entry's local time and the gap to the previous entry.
+    pub transcript_timestamps: bool,
 }
 
 impl Default for Settings {
@@ -264,6 +266,7 @@ impl Default for Settings {
             opencode_model: String::new(),
             vibe_model: String::new(),
             ungrouped_projects: "top".into(),
+            transcript_timestamps: true,
         }
     }
 }

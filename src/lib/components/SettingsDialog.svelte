@@ -175,6 +175,19 @@
       </div>
     </section>
 
+    <section>
+      <h3 class="mb-2 text-xs font-semibold tracking-wider text-muted uppercase">Transcript</h3>
+      <label class="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          class="accent-accent"
+          checked={app.settings.transcriptTimestamps !== false}
+          onchange={(e) => app.updateSettings({ transcriptTimestamps: e.currentTarget.checked })}
+        />
+        Show timestamps and gaps between entries
+      </label>
+    </section>
+
     <section class="space-y-3">
       <h3 class="text-xs font-semibold tracking-wider text-muted uppercase">Coding agent</h3>
       <div class="flex gap-2">
