@@ -3,6 +3,7 @@
   import { app, COLUMNS, type TicketDialogState } from "$lib/app.svelte";
   import { pastedImages } from "$lib/attachments";
   import { confirm } from "$lib/confirm.svelte";
+  import { formatDuration } from "$lib/duration";
   import { projectColor } from "$lib/theme";
   import CopyButton from "./CopyButton.svelte";
   import ImageStrip from "./ImageStrip.svelte";
@@ -97,6 +98,26 @@
   $effect(() => {
     const id = ticket?.id;
     if (id !== undefined) untrack(() => app.loadTranscript(id));
+  });
+
+  // Processing time: summed turn durations, and wall-clock from the first prompt to the last turn.
+  const processing = $derived.by(() => {
+    let agentMs = 0;
+    let turns = 0;
+    let firstAt: string | undefined;
+    let lastAt: string | undefined;
+    for (const e of transcript ?? []) {
+      if (e.data.kind === "user_prompt" && !firstAt) firstAt = e.createdAt;
+      if (e.data.kind === "turn_result") {
+        agentMs += e.data.durationMs;
+        turns++;
+        lastAt = e.createdAt;
+      }
+    }
+    if (!turns || !lastAt) return null;
+    firstAt ??= transcript?.[0]?.createdAt;
+    if (!firstAt) return null;
+    return { agentMs, totalMs: new Date(lastAt).getTime() - new Date(firstAt).getTime() };
   });
 
   /** Reply to a waiting agent, a message to a working one, or the comment when sending a
@@ -419,6 +440,14 @@
           {project?.name}
         </span>
         <span class="rounded-full bg-raised px-2.5 py-0.5 text-xs text-muted">{statusLabel}</span>
+        {#if processing}
+          <span
+            class="rounded-full bg-raised px-2.5 py-0.5 text-xs text-muted"
+            title="Summed agent turn durations · wall-clock from the first prompt to the last turn end"
+          >
+            {formatDuration(processing.agentMs)} agent · {formatDuration(processing.totalMs)} total
+          </span>
+        {/if}
       {/if}
     </div>
 
@@ -448,6 +477,7 @@
             events={transcript}
             cwd={app.projects.find((p) => p.id === ticket.projectId)?.path}
             working={ticket.status === "in_progress"}
+            timestamps={app.settings.transcriptTimestamps !== false}
             onoption={ticket.status === "needs_input" ? send : undefined}
           />
         </div>

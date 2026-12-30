@@ -284,6 +284,8 @@ export type Settings_Deserialize = {
 	vibeModel?: string,
 	/**  Where projects without a group are listed in the sidebar: `top` or `bottom`. */
 	ungroupedProjects?: string,
+	/**  Whether the transcript shows each entry's local time and the gap to the previous entry. */
+	transcriptTimestamps?: boolean,
 };
 
 export type Settings_Serialize = {
@@ -304,6 +306,8 @@ export type Settings_Serialize = {
 	vibeModel: string,
 	/**  Where projects without a group are listed in the sidebar: `top` or `bottom`. */
 	ungroupedProjects: string,
+	/**  Whether the transcript shows each entry's local time and the gap to the previous entry. */
+	transcriptTimestamps: boolean,
 };
 
 export type Ticket = Ticket_Serialize | Ticket_Deserialize;

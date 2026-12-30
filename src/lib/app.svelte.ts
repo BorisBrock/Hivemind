@@ -103,6 +103,7 @@ class AppState {
     opencodeModel: "",
     vibeModel: "",
     ungroupedProjects: "top",
+    transcriptTimestamps: true,
   });
   usage = $state<Usage | null>(null);
   /** Checked-out git branch per project id; null for folders that aren't git repositories. */
